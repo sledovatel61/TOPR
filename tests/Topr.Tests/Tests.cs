@@ -82,6 +82,8 @@ namespace Topr.Tests
             Run("16. Неопознанная строка: изоляция и разрешение привязкой", TestRowBindingResolution);
             Run("17. CSV-протокол и защита от формул", TestCsvProtocol);
             Run("18. Простой сценарий: аргументы, блокировки, свод в новый файл", TestQuickRun);
+            Run("19. Полугодия, предустановки и папка по периоду между запусками", TestPeriodsAndFolders);
+            Run("20. Числовые ячейки A/B: берётся B, Raw сохраняется", TestPairFormat);
 
             Console.WriteLine();
             Console.WriteLine("Пройдено проверок: " + Check.Passed + ", ошибок: " + Check.Failures.Count);
@@ -487,18 +489,17 @@ namespace Topr.Tests
         private static void TestQuickRun()
         {
             // Command line: pre-fill only, quotes and both spellings.
-            QuickArgs qa = QuickArgs.Parse(new string[] { "--input", "a b", "--output=c", "--period", "4 квартал 2026", "--template", "\"t.docx\"", "--x" });
+            QuickArgs qa = QuickArgs.Parse(new string[] { "--input", "a b", "--output=c", "--period", "II полугодие 2026", "--template", "\"t.docx\"", "--x" });
             Check.Equal("a b", qa.Input, "--input");
             Check.Equal("c", qa.Output, "--output=");
-            Check.Equal("4 квартал 2026", qa.Period, "--period");
+            Check.Equal("II полугодие 2026", qa.Period, "--period");
             Check.Equal("t.docx", qa.Template, "--template в кавычках");
             Check.Equal(1, qa.Unknown.Count, "неизвестный ключ отмечен");
 
-            // Default period: current quarter, and the previous one for the preset.
+            // Default period: current half-year (the previous one is a preset too; see test 19).
             DateTime today = new DateTime(2026, 12, 29);
-            Check.Equal("4 квартал 2026", QuickRun.QuarterLabel(today), "текущий квартал");
-            Check.Equal("3 квартал 2026", QuickRun.PreviousQuarterLabel(today), "предыдущий квартал");
-            Check.Equal("2 квартал 2026", QuickRun.PreviousQuarterLabel(new DateTime(2026, 8, 1)), "предыдущий квартал из 3 квартала");
+            Check.Equal("II полугодие 2026", QuickRun.HalfYearLabel(today), "текущее полугодие");
+            Check.Equal("I полугодие 2026", QuickRun.PreviousHalfYearLabel(today), "предыдущее полугодие");
 
             // Zone numbers from file names, normalised.
             Check.Equal(1, QuickRun.ZoneNumberFromFileName("Зона 1.docx"), "Зона 1");
@@ -506,7 +507,7 @@ namespace Topr.Tests
             Check.Equal(-1, QuickRun.ZoneNumberFromFileName("отчёт март.docx"), "без номера зоны");
 
             // A period name must be a safe folder name.
-            Check.Equal("4 квартал 2026", QuickRun.SafeFileName("4 квартал 2026"), "период без изменений");
+            Check.Equal("II полугодие 2026", QuickRun.SafeFileName("II полугодие 2026"), "период без изменений");
             Check.Equal("a b", QuickRun.SafeFileName("a:b"), "запрещённый символ заменён");
 
             string templateDir = Folder("quick-tpl");
@@ -522,7 +523,7 @@ namespace Topr.Tests
             req.TemplatePath = template;
             req.InputFolder = okIn;
             req.OutputFolder = okOut;
-            req.PeriodLabel = "4 квартал 2026";
+            req.PeriodLabel = "II полугодие 2026";
 
             QuickRunResult first = QuickRun.Run(req);
             Check.True(first.Built, "свод собран: " + ProblemsText(first));
@@ -601,6 +602,103 @@ namespace Topr.Tests
             QuickRunResult emptyRes = QuickRun.Run(empty);
             Check.False(emptyRes.Built, "пустая папка не даёт свода");
             Check.Contains(ProblemsText(emptyRes), "нет отчётов", "сообщение о пустой папке");
+        }
+
+        private static void TestPeriodsAndFolders()
+        {
+            // Half-years and years, no quarters.
+            DateTime today = new DateTime(2026, 12, 29);
+            Check.Equal("II полугодие 2026", QuickRun.HalfYearLabel(today), "текущее полугодие");
+            Check.Equal("I полугодие 2026", QuickRun.PreviousHalfYearLabel(today), "предыдущее полугодие");
+            Check.Equal("II полугодие 2025", QuickRun.PreviousHalfYearLabel(new DateTime(2026, 3, 1)), "предыдущее из I полугодия");
+            Check.Equal("I полугодие 2026", QuickRun.PreviousHalfYearLabel(new DateTime(2026, 7, 1)), "предыдущее из II полугодия");
+            Check.Equal("I полугодие 2026", QuickRun.HalfYearLabel(new DateTime(2026, 6, 30)), "30 июня — I полугодие");
+            Check.Equal("II полугодие 2026", QuickRun.HalfYearLabel(new DateTime(2026, 7, 1)), "1 июля — II полугодие");
+            Check.Equal("2026 год", QuickRun.YearLabel(today), "год");
+
+            // Presets: current half (default), previous half, this year, last year.
+            List<string> presets = QuickRun.PeriodPresets(today);
+            Check.Equal(4, presets.Count, "четыре предустановки");
+            Check.Equal("II полугодие 2026", presets[0], "по умолчанию — текущее полугодие");
+            Check.Equal("I полугодие 2026", presets[1], "предыдущее полугодие");
+            Check.Equal("2026 год", presets[2], "текущий год");
+            Check.Equal("2025 год", presets[3], "прошлый год");
+
+            // The folder per period is remembered between launches; a cancelled pick (empty) changes nothing.
+            string file = Path.Combine(Folder("period-folders"), "folders.ini");
+            PeriodFolderStore first = new PeriodFolderStore(file);
+            Check.True(first.Get("II полугодие 2026") == null, "сначала папки не запомнены");
+            Check.True(first.Set("II полугодие 2026", @"D:\Отчёты\II 2026"), "папка запомнена");
+            Check.False(first.Set("I полугодие 2026", string.Empty), "отмена (пустая папка) ничего не записывает");
+
+            PeriodFolderStore second = new PeriodFolderStore(file);   // «перезапуск программы»
+            Check.Equal(@"D:\Отчёты\II 2026", second.Get("II полугодие 2026"), "папка сохранена между запусками");
+            Check.True(second.Get("I полугодие 2026") == null, "другой период не затронут");
+
+            Check.True(second.Set("I полугодие 2026", @"E:\a=b"), "путь со знаком = сохраняется");
+            PeriodFolderStore third = new PeriodFolderStore(file);
+            Check.Equal(@"E:\a=b", third.Get("I полугодие 2026"), "знак = в пути не ломает запись");
+            Check.Equal(@"D:\Отчёты\II 2026", third.Get("II полугодие 2026"), "первый период на месте");
+
+            Check.True(third.Remove("II полугодие 2026"), "сброс к папке по умолчанию");
+            PeriodFolderStore fourth = new PeriodFolderStore(file);
+            Check.True(fourth.Get("II полугодие 2026") == null, "после сброса — папка по умолчанию");
+            Check.Equal(@"E:\a=b", fourth.Get("I полугодие 2026"), "остальные периоды сохранены");
+
+            // Default folder: %LOCALAPPDATA%\TOPR\Отчёты\<период>.
+            string def = QuickRun.DefaultInputFolder("II полугодие 2026");
+            Check.Contains(def, Path.Combine("TOPR", "Отчёты"), "папка по умолчанию в TOPR\\Отчёты");
+            Check.Contains(def, "II полугодие 2026", "папка по умолчанию названа по периоду");
+        }
+
+        private static void TestPairFormat()
+        {
+            long v;
+            bool pair;
+
+            // A/B: B counts, spaces around the slash are allowed.
+            Check.True(TextNorm.TryParseReportValue("0/6", out v, out pair) && v == 6 && pair, "0/6 = 6");
+            Check.True(TextNorm.TryParseReportValue("7/0", out v, out pair) && v == 0 && pair, "7/0 = 0");
+            Check.True(TextNorm.TryParseReportValue("0 / 6", out v, out pair) && v == 6, "пробелы вокруг /");
+            Check.True(TextNorm.TryParseReportValue("  3/  12 ", out v, out pair) && v == 12, "пробелы по краям и у /");
+            Check.True(TextNorm.TryParseReportValue("12", out v, out pair) && v == 12 && !pair, "обычное число — не пара");
+
+            // Not counted: incomplete pairs, dates, years, decimals, signs, extra separators, letters.
+            string[] bad = new string[] { "7/", "/6", "/", "7/6/", "7//6", "01/6", "12.03.2026", "12/03", "2026/12", "12/2026",
+                                          "1 000/2", "5,0/2", "-1/2", "1000/2", "a/6" };
+            for (int i = 0; i < bad.Length; i++)
+            {
+                Check.False(TextNorm.TryParseReportValue(bad[i], out v, out pair), "«" + bad[i] + "» не считается");
+            }
+
+            // Through the reader: the summed value is B, the raw text is kept, and pairs are noted.
+            string folder = Folder("pairs");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+
+            ZoneReading six = ReportReader.Read(MakeReport(folder, "six.docx", SyntheticForm.Constant("0/6")), model, null);
+            Check.True(six.Readable, "отчёт с парами прочитан");
+            int pairs = 0;
+            for (int i = 0; i < six.Cells.Count; i++)
+            {
+                CellReading c = six.Cells[i];
+                if (c.Raw != "0/6") continue;
+                pairs++;
+                Check.True(c.State == ValueState.Number && c.Number == 6, "0/6 читается как 6: " + c.RowDisplay);
+                Check.True(c.Note.Contains("A/B"), "пара отмечена в источниках");
+            }
+            Check.True(pairs > 0, "ячейки 0/6 найдены: " + pairs);
+
+            ZoneReading zero = ReportReader.Read(MakeReport(folder, "zero.docx", SyntheticForm.Constant("7/0")), model, null);
+            int zeros = 0;
+            for (int i = 0; i < zero.Cells.Count; i++)
+            {
+                CellReading c = zero.Cells[i];
+                if (c.Raw != "7/0") continue;
+                zeros++;
+                Check.True(c.State == ValueState.Zero && c.Number == 0, "7/0 читается как явный 0: " + c.RowDisplay);
+            }
+            Check.True(zeros > 0, "ячейки 7/0 найдены: " + zeros);
         }
 
         private static void TestRoundTrip()

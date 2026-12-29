@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -11,16 +10,17 @@ namespace Topr.App
     /// <summary>
     /// The everyday screen: choose the period, put the reports in the folder, press «Свести отчёт».
     /// Layout is fixed for 800x600 at 100% scaling. The detailed screen (MainForm) opens by a small link.
+    /// The folder is remembered per period (half-year or year) between launches.
     /// </summary>
     public sealed class SimpleForm : Form
     {
-        private readonly Label _lblPeriod;
-        private readonly Label _lblFolderCaption;
+        private readonly PeriodFolderStore _store;
         private readonly Label _lblFolder;
         private readonly Label _lblStatus;
         private readonly Label _lblTemplate;
         private readonly ComboBox _cmbPeriod;
-        private readonly LinkLabel _linkOtherFolder;
+        private readonly Button _btnPick;
+        private readonly LinkLabel _linkReset;
         private readonly LinkLabel _linkTemplate;
         private readonly LinkLabel _linkOutput;
         private readonly LinkLabel _linkDetailed;
@@ -33,14 +33,15 @@ namespace Topr.App
         private string _outputFolder = string.Empty;
         private string _template = string.Empty;
         private string _lastOutput = string.Empty;
-        private bool _customInput;
-        private bool _customOutput;
+        private bool _cliInput;     // --input given: applies to this session only, never saved
+        private bool _cliOutput;    // --output given: applies to this session only
         private bool _loading;
 
         public SimpleForm(QuickArgs args)
         {
             if (args == null) args = new QuickArgs();
             _loading = true;
+            _store = new PeriodFolderStore(PeriodFolderStore.DefaultPath);
 
             Text = "ТОПР — сведение отчётов";
             ClientSize = new Size(800, 600);
@@ -56,25 +57,28 @@ namespace Topr.App
                                    30, 64, 740, 22, 9.5F, FontStyle.Regular);
             hint.ForeColor = Color.DimGray;
 
-            _lblPeriod = MakeLabel("Период:", 30, 110, 90, 26, 11F, FontStyle.Regular);
+            Label lblPeriod = MakeLabel("Период:", 30, 110, 90, 26, 11F, FontStyle.Regular);
 
             _cmbPeriod = new ComboBox();
             _cmbPeriod.SetBounds(125, 106, 300, 30);
             _cmbPeriod.Font = new Font("Segoe UI", 11F);
             _cmbPeriod.DropDownStyle = ComboBoxStyle.DropDown;
             DateTime now = DateTime.Now;
-            DateTime cursor = new DateTime(now.Year, ((now.Month - 1) / 3) * 3 + 1, 1);
-            for (int i = 0; i < 4; i++)
-            {
-                _cmbPeriod.Items.Add(QuickRun.QuarterLabel(cursor));
-                cursor = cursor.AddMonths(-3);
-            }
-            _cmbPeriod.Text = QuickRun.QuarterLabel(now);
+            foreach (string preset in QuickRun.PeriodPresets(now)) _cmbPeriod.Items.Add(preset);
+            _cmbPeriod.Text = QuickRun.HalfYearLabel(now);
 
-            _lblFolderCaption = MakeLabel("Папка отчётов:", 30, 152, 140, 22, 9F, FontStyle.Regular);
-            _lblFolder = MakeLabel(string.Empty, 170, 152, 490, 22, 9F, FontStyle.Regular);
+            Label lblFolderCaption = MakeLabel("Папка отчётов:", 30, 152, 140, 22, 9F, FontStyle.Regular);
+            _lblFolder = MakeLabel(string.Empty, 170, 152, 350, 22, 9F, FontStyle.Regular);
             _lblFolder.AutoEllipsis = true;
-            _linkOtherFolder = MakeLink("другая папка…", 664, 152, 106, 22, 8.5F);
+
+            _btnPick = new Button();
+            _btnPick.SetBounds(530, 148, 140, 28);
+            _btnPick.Text = "Выбрать папку…";
+            _btnPick.Font = new Font("Segoe UI", 9F, FontStyle.Regular);
+            _btnPick.FlatStyle = FlatStyle.System;
+
+            _linkReset = MakeLink("по умолчанию", 676, 152, 94, 22, 8.5F);
+            _linkReset.Visible = false;
 
             _btnOpenFolder = new Button();
             _btnOpenFolder.SetBounds(30, 186, 740, 52);
@@ -119,11 +123,12 @@ namespace Topr.App
 
             Controls.Add(title);
             Controls.Add(hint);
-            Controls.Add(_lblPeriod);
+            Controls.Add(lblPeriod);
             Controls.Add(_cmbPeriod);
-            Controls.Add(_lblFolderCaption);
+            Controls.Add(lblFolderCaption);
             Controls.Add(_lblFolder);
-            Controls.Add(_linkOtherFolder);
+            Controls.Add(_btnPick);
+            Controls.Add(_linkReset);
             Controls.Add(_btnOpenFolder);
             Controls.Add(_btnRun);
             Controls.Add(_lblStatus);
@@ -134,29 +139,28 @@ namespace Topr.App
             Controls.Add(_linkOutput);
             Controls.Add(_linkDetailed);
 
-            // Command line only pre-fills the fields.
+            // Command line only pre-fills the fields. --input and --output apply to this session and are not saved.
             if (!string.IsNullOrEmpty(args.Period)) _cmbPeriod.Text = args.Period.Trim();
-            _template = ResolveTemplate(args.Template);
-            _loading = false;
-
-            RefreshFolders(false);
             if (!string.IsNullOrEmpty(args.Input))
             {
                 _inputFolder = FullOrSelf(args.Input);
-                _customInput = true;
-                _lblFolder.Text = _inputFolder;
+                _cliInput = true;
             }
             if (!string.IsNullOrEmpty(args.Output))
             {
                 _outputFolder = FullOrSelf(args.Output);
-                _customOutput = true;
+                _cliOutput = true;
             }
+            _template = ResolveTemplate(args.Template);
+            _loading = false;
+
+            RefreshFolders();
             UpdateTemplateLine(!string.IsNullOrEmpty(args.Template));
-            UpdateFolderLinks();
 
             _cmbPeriod.TextChanged += delegate { OnPeriodChanged(); };
             _cmbPeriod.Leave += delegate { EnsureFolder(_inputFolder); EnsureFolder(_outputFolder); };
-            _linkOtherFolder.LinkClicked += OnOtherFolder;
+            _btnPick.Click += OnPickFolder;
+            _linkReset.LinkClicked += OnResetFolder;
             _linkTemplate.LinkClicked += OnPickTemplate;
             _linkOutput.LinkClicked += delegate { OpenFolder(_outputFolder); };
             _linkDetailed.LinkClicked += delegate { new MainForm().Show(this); };
@@ -176,51 +180,66 @@ namespace Topr.App
         private string CurrentPeriod()
         {
             string text = _cmbPeriod.Text == null ? string.Empty : _cmbPeriod.Text.Trim();
-            return text.Length == 0 ? QuickRun.QuarterLabel(DateTime.Now) : text;
+            return text.Length == 0 ? QuickRun.HalfYearLabel(DateTime.Now) : text;
         }
 
         private void OnPeriodChanged()
         {
             if (_loading) return;
-            RefreshFolders(true);
+            RefreshFolders();
             ResetResult("Нажмите «Свести отчёт», когда отчёты лежат в папке.");
         }
 
-        /// <summary>Recalculates the default folders for the current period. Folders are created when first needed.</summary>
-        private void RefreshFolders(bool keepCustom)
+        /// <summary>
+        /// Input folder: the one remembered for this period, otherwise the default one for the period.
+        /// The command-line folder, when given, stays for the whole session.
+        /// Folders are created when first needed (see EnsureFolder), not on every keystroke.
+        /// </summary>
+        private void RefreshFolders()
         {
             string period = CurrentPeriod();
-            if (!_customInput || !keepCustom) _inputFolder = QuickRun.DefaultInputFolder(period);
-            if (!_customOutput || !keepCustom) _outputFolder = QuickRun.DefaultOutputFolder(period);
+            if (!_cliInput)
+            {
+                string saved = _store.Get(period);
+                _inputFolder = string.IsNullOrEmpty(saved) ? QuickRun.DefaultInputFolder(period) : saved;
+            }
+            if (!_cliOutput) _outputFolder = QuickRun.DefaultOutputFolder(period);
             _lblFolder.Text = _inputFolder;
+            UpdateFolderControls();
         }
 
-        private void UpdateFolderLinks()
+        private void UpdateFolderControls()
         {
-            _linkOtherFolder.Text = _customInput ? "папка периода" : "другая папка…";
+            _linkReset.Visible = !_cliInput && !string.IsNullOrEmpty(_store.Get(CurrentPeriod()));
         }
 
-        private void OnOtherFolder(object sender, LinkLabelLinkClickedEventArgs e)
+        /// <summary>
+        /// «Выбрать папку…»: the system dialog starts in the current folder. Cancel changes nothing.
+        /// A chosen folder is remembered for this period.
+        /// </summary>
+        private void OnPickFolder(object sender, EventArgs e)
         {
-            if (_customInput)
-            {
-                _customInput = false;
-                RefreshFolders(false);
-            }
-            else
-            {
-                using (FolderBrowserDialog dialog = new FolderBrowserDialog())
-                {
-                    dialog.Description = "Папка с отчётами (*.docx)";
-                    dialog.ShowNewFolderButton = true;
-                    if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                    _inputFolder = dialog.SelectedPath;
-                    _customInput = true;
-                    _lblFolder.Text = _inputFolder;
-                }
-            }
-            UpdateFolderLinks();
-            ResetResult("Нажмите «Свести отчёт», когда отчёты лежат в папке.");
+            string period = CurrentPeriod();
+            string picked = FolderPicker.Pick(this, _inputFolder, "Папка отчётов: " + period);
+            if (string.IsNullOrEmpty(picked)) return;   // cancelled: keep the current folder and what is saved
+
+            _inputFolder = picked;
+            _cliInput = false;
+            bool saved = _store.Set(period, picked);
+            _lblFolder.Text = _inputFolder;
+            UpdateFolderControls();
+            ResetResult(saved
+                ? "Папка выбрана и запомнена для периода. Нажмите «Свести отчёт»."
+                : "Папка выбрана, но запомнить её не удалось. Она будет действовать до закрытия программы.");
+        }
+
+        private void OnResetFolder(object sender, LinkLabelLinkClickedEventArgs e)
+        {
+            string period = CurrentPeriod();
+            _store.Remove(period);
+            _cliInput = false;
+            RefreshFolders();
+            ResetResult("Папка периода по умолчанию. Нажмите «Свести отчёт».");
         }
 
         // ------------------------------------------------------------------ template
@@ -357,6 +376,7 @@ namespace Topr.App
         {
             _btnRun.Enabled = !busy;
             _btnOpenFolder.Enabled = !busy;
+            _btnPick.Enabled = !busy;
             Cursor = busy ? Cursors.WaitCursor : Cursors.Default;
             if (busy)
             {
@@ -405,6 +425,7 @@ namespace Topr.App
             }
         }
 
+        /// <summary>«Открыть папку отчётов»: always opens the current input folder, creating it first if needed.</summary>
         private void OpenFolder(string path)
         {
             if (!EnsureFolder(path))

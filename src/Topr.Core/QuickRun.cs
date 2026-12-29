@@ -252,17 +252,38 @@ namespace Topr.Core
             return Path.GetFileNameWithoutExtension(fileName ?? string.Empty);
         }
 
-        /// <summary>Quarter label such as «4 квартал 2026».</summary>
-        public static string QuarterLabel(DateTime date)
+        /// <summary>Half-year label such as «II полугодие 2026».</summary>
+        public static string HalfYearLabel(DateTime date)
         {
-            int quarter = (date.Month - 1) / 3 + 1;
-            return quarter.ToString(CultureInfo.InvariantCulture) + " квартал " + date.Year.ToString(CultureInfo.InvariantCulture);
+            string half = date.Month <= 6 ? "I" : "II";
+            return half + " полугодие " + date.Year.ToString(CultureInfo.InvariantCulture);
         }
 
-        public static string PreviousQuarterLabel(DateTime date)
+        /// <summary>The half-year before the one that contains the date: «I полугодие 2026» for 29 Dec 2026.</summary>
+        public static string PreviousHalfYearLabel(DateTime date)
         {
-            DateTime firstOfQuarter = new DateTime(date.Year, ((date.Month - 1) / 3) * 3 + 1, 1);
-            return QuarterLabel(firstOfQuarter.AddMonths(-1));
+            DateTime firstOfHalf = date.Month <= 6 ? new DateTime(date.Year, 1, 1) : new DateTime(date.Year, 7, 1);
+            return HalfYearLabel(firstOfHalf.AddDays(-1));
+        }
+
+        /// <summary>Whole-year label such as «2026 год».</summary>
+        public static string YearLabel(DateTime date)
+        {
+            return date.Year.ToString(CultureInfo.InvariantCulture) + " год";
+        }
+
+        /// <summary>
+        /// Presets offered on the simple screen, in order: current half-year (default), previous half-year,
+        /// current year, previous year. Any other text can still be typed in.
+        /// </summary>
+        public static List<string> PeriodPresets(DateTime today)
+        {
+            List<string> presets = new List<string>();
+            presets.Add(HalfYearLabel(today));
+            presets.Add(PreviousHalfYearLabel(today));
+            presets.Add(YearLabel(today));
+            presets.Add(YearLabel(today.AddYears(-1)));
+            return presets;
         }
 
         /// <summary>Default folder for reports of one period: %LOCALAPPDATA%\TOPR\Отчёты\&lt;период&gt;.</summary>

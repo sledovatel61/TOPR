@@ -13,6 +13,10 @@ namespace Topr.Core
         private static readonly Regex White = new Regex(@"\s+", RegexOptions.Compiled);
         private static readonly Regex DigitsOnly = new Regex(@"^[0-9]{1,9}$", RegexOptions.Compiled);
 
+        // A/B: each part is 0 or 1-3 digits without leading zeros, optional spaces around the slash.
+        // Parts of 4+ digits (years), leading zeros (dates like 01/02) and any other separator do not match.
+        private static readonly Regex PairPattern = new Regex(@"^([0-9]|[1-9][0-9]{0,2})\s*/\s*([0-9]|[1-9][0-9]{0,2})\z", RegexOptions.Compiled);
+
         /// <summary>Collapses whitespace and unifies typographic look-alikes, keeping letters.</summary>
         public static string Clean(string value)
         {
@@ -80,6 +84,29 @@ namespace Topr.Core
             string cleaned = Clean(value);
             if (!DigitsOnly.IsMatch(cleaned)) return false;
             return long.TryParse(cleaned, out result);
+        }
+
+        /// <summary>
+        /// Value of a numeric report cell. Accepts a strict count (TryParseCount) or a pair «A/B», where B is the
+        /// value that counts and A is only written next to it: «0/6» gives 6, «7/0» gives 0.
+        /// Incomplete pairs, dates, decimals and anything else return false.
+        /// </summary>
+        public static bool TryParseReportValue(string value, out long result, out bool isPair)
+        {
+            result = 0;
+            isPair = false;
+            string cleaned = Clean(value);
+            Match pair = PairPattern.Match(cleaned);
+            if (pair.Success)
+            {
+                long b;
+                if (!long.TryParse(pair.Groups[2].Value, System.Globalization.NumberStyles.None,
+                                   System.Globalization.CultureInfo.InvariantCulture, out b)) return false;
+                result = b;
+                isPair = true;
+                return true;
+            }
+            return TryParseCount(cleaned, out result);
         }
 
         public static bool IsDigits(string value)

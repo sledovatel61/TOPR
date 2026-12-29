@@ -8,7 +8,7 @@ namespace Topr.Core
 {
     public enum ValueState
     {
-        /// <summary>Strict non-negative integer greater than zero.</summary>
+        /// <summary>Strict non-negative integer greater than zero, or B of a «A/B» cell.</summary>
         Number = 0,
         /// <summary>An explicit "0" written in the cell. Different from empty.</summary>
         Zero = 1,
@@ -595,15 +595,17 @@ namespace Topr.Core
             }
 
             long value;
-            if (TextNorm.TryParseCount(raw, out value))
+            bool isPair;
+            if (TextNorm.TryParseReportValue(raw, out value, out isPair))
             {
                 reading.Number = value;
                 reading.State = value == 0 ? ValueState.Zero : ValueState.Number;
+                if (isPair) reading.Note = "запись A/B: в свод взято B (исходная запись сохранена в Raw)";
                 return reading;
             }
 
             reading.State = ValueState.InvalidText;
-            reading.Note = "ожидалось целое неотрицательное число; значение изолировано и не суммируется";
+            reading.Note = "ожидалось целое неотрицательное число или запись A/B; значение изолировано и не суммируется";
             return reading;
         }
 
