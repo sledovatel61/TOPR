@@ -60,6 +60,15 @@ namespace Topr.Core
 
         /// <summary>Isolated numbers excluded by explicit confirmation of their field (for the protocol).</summary>
         public readonly List<IsolatedCell> ExcludedIsolated = new List<IsolatedCell>();
+
+        /// <summary>
+        /// Isolated numbers that block the summary and wait for the operator's confirmation of their exact field.
+        /// Only these may be excluded; nothing is excluded by default.
+        /// </summary>
+        public readonly List<IsolatedCell> BlockingIsolated = new List<IsolatedCell>();
+
+        /// <summary>True when something other than an unconfirmed isolated number blocks the summary.</summary>
+        public bool HasOtherBlocks;
     }
 
     /// <summary>
@@ -447,18 +456,19 @@ namespace Topr.Core
                 if (isolatedShown >= MaxCellProblemsPerFile)
                 {
                     isolatedHidden++;
+                    result.BlockingIsolated.Add(item);
                     continue;
                 }
-                Block(result, slot.FileName,
+                BlockIsolated(result, slot.FileName, item,
                       "число вне граф бланка: строка «" + item.RowDisplay + "», значение «" + item.Raw +
                       "» (графа не определена; значение не присвоено ни одной графе)",
-                      "если поле лишнее, исключите именно его: --exclude-isolated \"" + item.Signature +
-                      "\" (свод станет НЕПОЛНЫМ); иначе исправьте отчёт");
+                      "подтвердите исключение именно этой позиции в окне «Свести отчёт» (свод станет НЕПОЛНЫМ) " +
+                      "или исправьте отчёт");
                 isolatedShown++;
             }
             if (isolatedHidden > 0)
             {
-                Block(result, slot.FileName, "ещё изолированных чисел: " + isolatedHidden.ToString(CultureInfo.InvariantCulture),
+                AddNote(result, slot.FileName, "ещё изолированных чисел: " + isolatedHidden.ToString(CultureInfo.InvariantCulture),
                       "исправьте отчёт по списку выше");
             }
 
@@ -681,11 +691,25 @@ namespace Topr.Core
 
         private static void Block(QuickRunResult result, string fileName, string problem, string action)
         {
+            AddNote(result, fileName, problem, action);
+            result.HasOtherBlocks = true;
+        }
+
+        /// <summary>A blocking line that is not a blocker by itself (a counting line after the listed items).</summary>
+        private static void AddNote(QuickRunResult result, string fileName, string problem, string action)
+        {
             QuickProblem item = new QuickProblem();
             item.FileName = fileName ?? string.Empty;
             item.Problem = problem ?? string.Empty;
             item.Action = action ?? string.Empty;
             result.Problems.Add(item);
+        }
+
+        /// <summary>An isolated number that blocks until its exact field is confirmed by the operator.</summary>
+        private static void BlockIsolated(QuickRunResult result, string fileName, IsolatedCell cell, string problem, string action)
+        {
+            result.BlockingIsolated.Add(cell);
+            AddNote(result, fileName, problem, action);
         }
 
         private static QuickRunResult Finish(QuickRunResult result)

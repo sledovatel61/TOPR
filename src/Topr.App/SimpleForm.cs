@@ -313,7 +313,23 @@ namespace Topr.App
                 request.FilledCellsOnly = _chkFilled.Checked;
                 for (int x = 0; x < _excludeIsolated.Count; x++) request.ExcludedIsolated.Add(_excludeIsolated[x]);
 
-                ShowResult(QuickRun.Run(request));
+                QuickRunResult result = QuickRun.Run(request);
+
+                // A single unconfirmed number that is the only thing blocking: the operator may confirm exactly its field.
+                // The confirmation applies to this run only and is never remembered for other files.
+                if (!result.Built && result.BlockingIsolated.Count > 0 && !result.HasOtherBlocks)
+                {
+                    if (AskIsolatedExclusion(this, result.BlockingIsolated))
+                    {
+                        for (int x = 0; x < result.BlockingIsolated.Count; x++)
+                        {
+                            request.ExcludedIsolated.Add(result.BlockingIsolated[x].Signature);
+                        }
+                        result = QuickRun.Run(request);
+                    }
+                }
+
+                ShowResult(result);
             }
             catch (Exception ex)
             {
@@ -322,6 +338,62 @@ namespace Topr.App
             finally
             {
                 SetBusy(false);
+            }
+        }
+
+        /// <summary>
+        /// Shows the unconfirmed numbers with their file and row, and asks: return to correct the reports, or make an
+        /// incomplete test summary that leaves out exactly these fields. Returns true only for the second choice.
+        /// </summary>
+        private static bool AskIsolatedExclusion(IWin32Window owner, List<IsolatedCell> items)
+        {
+            System.Text.StringBuilder text = new System.Text.StringBuilder();
+            text.AppendLine("Найдено число, которое нельзя отнести ни к одной графе бланка.");
+            text.AppendLine("Оно не присвоено графе и не суммируется.");
+            text.AppendLine();
+            for (int i = 0; i < items.Count && i < 8; i++)
+            {
+                text.AppendLine("Файл: " + items[i].FileName);
+                text.AppendLine("   строка «" + items[i].RowDisplay + "», колонка " + (items[i].Column + 1).ToString() +
+                                ", значение «" + items[i].Raw + "»");
+            }
+            if (items.Count > 8) text.AppendLine("и ещё позиций: " + (items.Count - 8).ToString());
+            text.AppendLine();
+            text.AppendLine("«Создать неполный свод» соберёт тестовый свод, в котором эти позиции исключены.");
+            text.AppendLine("Свод будет помечен НЕПОЛНЫЙ, в протоколе будет указано исключение.");
+            text.AppendLine("Другие поля и файлы не исключаются. «Вернуться» — исправить отчёты.");
+
+            using (Form dialog = new Form())
+            {
+                dialog.Text = "ТОПР: число вне граф бланка";
+                dialog.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dialog.StartPosition = FormStartPosition.CenterParent;
+                dialog.MaximizeBox = false;
+                dialog.MinimizeBox = false;
+                dialog.ShowInTaskbar = false;
+                dialog.ClientSize = new Size(640, 330);
+
+                Label body = new Label();
+                body.Text = text.ToString();
+                body.SetBounds(16, 16, 608, 260);
+
+                Button back = new Button();
+                back.Text = "Вернуться";
+                back.DialogResult = DialogResult.Cancel;
+                back.SetBounds(330, 286, 120, 30);
+
+                Button make = new Button();
+                make.Text = "Создать неполный свод";
+                make.DialogResult = DialogResult.OK;
+                make.SetBounds(460, 286, 164, 30);
+
+                dialog.Controls.Add(body);
+                dialog.Controls.Add(back);
+                dialog.Controls.Add(make);
+                dialog.AcceptButton = make;
+                dialog.CancelButton = back;
+
+                return dialog.ShowDialog(owner) == DialogResult.OK;
             }
         }
 

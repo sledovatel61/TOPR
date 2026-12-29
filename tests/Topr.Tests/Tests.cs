@@ -99,6 +99,7 @@ namespace Topr.Tests
             Run("32. Отметка без цифр («/») в числовой ячейке: пропуск с исходным текстом в протоколе, не ноль, не блок", TestDigitFreeMarkSkipped);
             Run("33. Запись с цифрами и ошибкой («7/») остаётся неизвестной и блокирует", TestDigitBearingMistakeBlocks);
             Run("34. Текст без цифр («abc» и «/») пропускается в обоих режимах, не блокирует, протокол сохраняет текст", TestDigitFreeTextSkippedBothModes);
+            Run("35. Одно неподтверждённое число: блокирует отдельно, подтверждается только точная позиция, свод НЕПОЛНЫЙ", TestIsolatedConfirmedByField);
 
             Console.WriteLine();
             Console.WriteLine("Пройдено проверок: " + Check.Passed + ", ошибок: " + Check.Failures.Count);
@@ -1595,6 +1596,66 @@ namespace Topr.Tests
                 Check.Contains(protocol, ";abc;", "«abc» сохранён в протоколе (" + label + ")");
                 Check.Contains(protocol, ";/;", "«/» сохранён в протоколе (" + label + ")");
             }
+        }
+
+        // ---------------------------------------------------------------- 35
+        private static void TestIsolatedConfirmedByField()
+        {
+            string folder = Folder("iso-confirm");
+            string template = MakeTemplate(folder);
+
+            // The same fixture as test 29: a section band with a trailing «1/3» beyond the named graphs.
+            List<TableSpec> tables = SyntheticForm.Build();
+            int bandTable = -1;
+            int bandRow = -1;
+            for (int t = 0; t < tables.Count && bandTable < 0; t++)
+            {
+                for (int r = 1; r < tables[t].Rows.Count; r++)
+                {
+                    RowSpec candidate = tables[t].Rows[r];
+                    if (candidate.Cells.Count == 1 && candidate.Cells[0].Span == tables[t].Columns)
+                    {
+                        bandTable = t;
+                        bandRow = r;
+                        break;
+                    }
+                }
+            }
+            Check.True(bandTable >= 0, "в синтетическом бланке есть секционная полоса");
+            tables[bandTable].Columns = tables[bandTable].Columns + 1;
+            int dataRow = -1;
+            for (int r = bandRow + 1; r < tables[bandTable].Rows.Count && dataRow < 0; r++)
+            {
+                if (tables[bandTable].Rows[r].Cells.Count > 1) dataRow = r;
+            }
+            Check.True(dataRow >= 0, "после полосы есть строка данных");
+            tables[bandTable].Rows[dataRow].Cells.Add(SyntheticDocx.C("1/3"));
+
+            string inDir = Folder("iso-confirm-in");
+            SyntheticDocx.Save(Path.Combine(inDir, "Зона 1.docx"), "Синтетический бланк", tables, SyntheticForm.Constant("2"));
+
+            QuickRunRequest request = new QuickRunRequest();
+            request.TemplatePath = template;
+            request.InputFolder = inDir;
+            request.OutputFolder = Folder("iso-confirm-out");
+            request.PeriodLabel = "p";
+
+            // 1. Without confirmation: blocked, and the number is offered for confirmation on its own.
+            QuickRunResult blocked = QuickRun.Run(request);
+            Check.False(blocked.Built, "неподтверждённое число блокирует свод");
+            Check.Equal(1, blocked.BlockingIsolated.Count, "одна позиция ждёт подтверждения");
+            Check.False(blocked.HasOtherBlocks, "других блокировок нет: диалог применим");
+            if (blocked.BlockingIsolated.Count != 1) return;
+            Check.True(blocked.BlockingIsolated[0].Raw == "1/3", "сырой текст 1/3 сохранён");
+
+            // 2. Confirmed exactly this field: the summary is built, marked incomplete, and the protocol says so.
+            request.ExcludedIsolated.Add(blocked.BlockingIsolated[0].Signature);
+            QuickRunResult confirmed = QuickRun.Run(request);
+            Check.True(confirmed.Built, "после подтверждения точной позиции свод собран: " + ProblemsText(confirmed));
+            Check.Contains(confirmed.StatusLine, "НЕПОЛНЫЙ", "свод помечен неполным");
+            if (!confirmed.Built || confirmed.ProtocolPath.Length == 0) return;
+            string protocol = File.ReadAllText(confirmed.ProtocolPath, Encoding.UTF8);
+            Check.Contains(protocol, "EXCLUDED", "исключение записано в протокол");
         }
 
         // ---------------------------------------------------------------- 27
