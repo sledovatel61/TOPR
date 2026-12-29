@@ -98,6 +98,7 @@ namespace Topr.Tests
             Run("31. Одна физическая ячейка на две графы при сдвиге: без сопоставления, обе графы блокируются", TestShiftedBlockedWhenMerged);
             Run("32. Отметка без цифр («/») в числовой ячейке: пропуск с исходным текстом в протоколе, не ноль, не блок", TestDigitFreeMarkSkipped);
             Run("33. Запись с цифрами и ошибкой («7/») остаётся неизвестной и блокирует", TestDigitBearingMistakeBlocks);
+            Run("34. Текст без цифр («abc» и «/») пропускается в обоих режимах, не блокирует, протокол сохраняет текст", TestDigitFreeTextSkippedBothModes);
 
             Console.WriteLine();
             Console.WriteLine("Пройдено проверок: " + Check.Passed + ", ошибок: " + Check.Failures.Count);
@@ -596,14 +597,14 @@ namespace Topr.Tests
             Check.Contains(ProblemsText(docRes), "Зона 2.doc", "имя файла .doc в списке");
             Check.Contains(ProblemsText(docRes), ".docx", "действие для .doc");
 
-            // 6. Non-numeric cell: blocked, the value is shown.
+            // 6. A mistyped number (digits present, not a valid whole number): blocked, the value is shown.
             string cellIn = Folder("quick-in-cell");
-            MakeReport(cellIn, "Зона 1.docx", SyntheticForm.Constant("abc"));
+            MakeReport(cellIn, "Зона 1.docx", SyntheticForm.Constant("7/"));
             QuickRunRequest cellReq = new QuickRunRequest();
             cellReq.TemplatePath = template; cellReq.InputFolder = cellIn; cellReq.OutputFolder = okOut; cellReq.PeriodLabel = "p";
             QuickRunResult cellRes = QuickRun.Run(cellReq);
             Check.False(cellRes.Built, "нечисловая ячейка блокирует свод");
-            Check.Contains(ProblemsText(cellRes), "abc", "значение ячейки в списке");
+            Check.Contains(ProblemsText(cellRes), "7/", "значение ячейки в списке");
 
             // 7. Missing blank and empty folder: explicit messages, no summary.
             QuickRunRequest noTpl = new QuickRunRequest();
@@ -1327,15 +1328,15 @@ namespace Topr.Tests
             Check.True(emptyRes.Built, "без единого значения свод помечается неполным, а не падает: " + ProblemsText(emptyRes));
             Check.Contains(emptyRes.StatusLine, "НЕПОЛНЫЙ", "без значений — неполный");
 
-            // 4. A value that is not a number still blocks in the filled-cells mode: nothing is guessed.
+            // 4. A mistyped number (digits present) still blocks in the filled-cells mode: nothing is guessed.
             string badIn = Folder("filled-bad");
-            MakeReport(badIn, "Зона 1.docx", (t, r, o) => o == 0 ? "" : "abc");
+            MakeReport(badIn, "Зона 1.docx", (t, r, o) => o == 0 ? "" : "7/");
             QuickRunRequest bad = new QuickRunRequest();
             bad.TemplatePath = template; bad.InputFolder = badIn; bad.OutputFolder = outDir; bad.PeriodLabel = "p";
             bad.FilledCellsOnly = true;
             QuickRunResult badRes = QuickRun.Run(bad);
             Check.False(badRes.Built, "нечисловое значение блокирует и в режиме заполненных");
-            Check.Contains(ProblemsText(badRes), "abc", "значение названо в списке");
+            Check.Contains(ProblemsText(badRes), "7/", "значение названо в списке");
         }
 
         // ---------------------------------------------------------------- 29
@@ -1556,6 +1557,44 @@ namespace Topr.Tests
             string problems = ProblemsText(result);
             Check.Contains(problems, "не число", "запись названа неизвестной");
             Check.Contains(problems, "--exclude-field", "для неё предлагается только явное исключение поля");
+        }
+
+        // ---------------------------------------------------------------- 34
+        private static void TestDigitFreeTextSkippedBothModes()
+        {
+            string template = MakeTemplate(Folder("skip-both"));
+
+            // The first value of every row is «abc», the second is «/», everything else is 2.
+            string inDir = Folder("skip-both-in");
+            Func<int, int, int, string> values = delegate (int t, int r, int o)
+            {
+                if (o == 0) return "abc";
+                if (o == 1) return "/";
+                return "2";
+            };
+            SyntheticDocx.Save(Path.Combine(inDir, "Зона 1.docx"), "Синтетический бланк", SyntheticForm.Build(), values);
+
+            for (int mode = 0; mode < 2; mode++)
+            {
+                QuickRunRequest request = new QuickRunRequest();
+                request.TemplatePath = template;
+                request.InputFolder = inDir;
+                request.OutputFolder = Folder("skip-both-out" + mode.ToString());
+                request.PeriodLabel = "p";
+                request.FilledCellsOnly = mode == 1;
+                QuickRunResult result = QuickRun.Run(request);
+
+                string label = request.FilledCellsOnly ? "по заполненным" : "строгий";
+                Check.True(result.Built, "«abc» и «/» не блокируют (" + label + "): " + ProblemsText(result));
+                Check.False(ProblemsText(result).Contains("не число"), "«abc» и «/» не названы неизвестными (" + label + ")");
+                Check.True(result.ProtocolPath.Length > 0 && File.Exists(result.ProtocolPath), "протокол записан (" + label + ")");
+                if (result.ProtocolPath.Length == 0 || !File.Exists(result.ProtocolPath)) continue;
+
+                string protocol = File.ReadAllText(result.ProtocolPath, Encoding.UTF8);
+                Check.Contains(protocol, "SKIPPED;", "пропуски в протоколе (" + label + ")");
+                Check.Contains(protocol, ";abc;", "«abc» сохранён в протоколе (" + label + ")");
+                Check.Contains(protocol, ";/;", "«/» сохранён в протоколе (" + label + ")");
+            }
         }
 
         // ---------------------------------------------------------------- 27
