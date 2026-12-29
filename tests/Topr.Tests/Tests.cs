@@ -94,6 +94,8 @@ namespace Topr.Tests
             Run("27. Секционная полоса с хвостовым числом за сеткой: не неузнанная строка, число изолировано с сырым текстом", TestSectionBandTrailer);
             Run("28. Пропавшая строка бланка: сводка называет строку по подписи, структура не скрыта", TestStructureDiagnostics);
             Run("29. Полоса разделов по ширине именованных граф, а не по tblGrid: хвост 1/3 не назначается графе", TestBandByNamedWidth);
+            Run("30. Сдвиг границ шапки и данных: 2→2 внутри совпадающего диапазона сопоставляется по порядку", TestShiftedPairTwoByTwo);
+            Run("31. Одна физическая ячейка на две графы при сдвиге: без сопоставления, обе графы блокируются", TestShiftedBlockedWhenMerged);
 
             Console.WriteLine();
             Console.WriteLine("Пройдено проверок: " + Check.Passed + ", ошибок: " + Check.Failures.Count);
@@ -1387,6 +1389,118 @@ namespace Topr.Tests
                 if (reading.Cells[i].Raw == "1/3") assigned = true;
             }
             Check.False(assigned, "хвостовое 1/3 не назначено ни одной графе");
+        }
+
+        // ---------------------------------------------------------------- 30 and 31
+        /// <summary>Index of the numeric table of the synthetic blank that the shift tests replace.</summary>
+        private const int ShiftIndex = 4;
+
+        /// <summary>One table: headings «Р1..Р4», «А» (one position) and «Б» (two positions); the row «СТРОКА».</summary>
+        private static TableSpec ShiftBlank()
+        {
+            TableSpec t = new TableSpec();
+            t.Columns = 8;
+
+            RowSpec head = new RowSpec();
+            head.Cells.Add(SyntheticDocx.C(""));
+            head.Cells.Add(SyntheticDocx.C("Р1"));
+            head.Cells.Add(SyntheticDocx.C("Р2"));
+            head.Cells.Add(SyntheticDocx.C("Р3"));
+            head.Cells.Add(SyntheticDocx.C("Р4"));
+            head.Cells.Add(SyntheticDocx.C("А"));
+            head.Cells.Add(SyntheticDocx.C("Б", 2));
+            t.Rows.Add(head);
+
+            RowSpec row = new RowSpec();
+            row.Cells.Add(SyntheticDocx.C("СТРОКА"));
+            for (int i = 0; i < 4; i++) row.Cells.Add(SyntheticDocx.C("#"));
+            row.Cells.Add(SyntheticDocx.C("#"));
+            row.Cells.Add(SyntheticDocx.C("#", 2));
+            t.Rows.Add(row);
+            return t;
+        }
+
+        /// <summary>The same headings; the row's physical cells are given explicitly (text, span) after «Р1..Р4».</summary>
+        private static TableSpec ShiftReport(params CellSpec[] tail)
+        {
+            TableSpec t = ShiftBlank();
+            RowSpec row = new RowSpec();
+            row.Cells.Add(SyntheticDocx.C("СТРОКА"));
+            for (int i = 0; i < 4; i++) row.Cells.Add(SyntheticDocx.C("2"));
+            for (int i = 0; i < tail.Length; i++) row.Cells.Add(tail[i]);
+            t.Rows[1] = row;
+            return t;
+        }
+
+        private static CellReading FindInShift(ZoneReading reading, string tableKey, string column)
+        {
+            for (int i = 0; i < reading.Cells.Count; i++)
+            {
+                CellReading c = reading.Cells[i];
+                if (c.TableKey == tableKey && c.ColumnKey == column) return c;
+            }
+            return null;
+        }
+
+        private static void TestShiftedPairTwoByTwo()
+        {
+            string folder = Folder("shift-2x2");
+            List<TableSpec> blank = SyntheticForm.Build();
+            blank[ShiftIndex] = ShiftBlank();   // a numeric table: the blank keeps 6 tables and 4 numeric ones
+            string template = Path.Combine(folder, "template.docx");
+            SyntheticDocx.Save(template, "Синтетический бланк", blank, SyntheticForm.Constant("0"));
+            TemplateModel model = TemplateExtractor.Extract(template);
+            Check.True(model.Tables.Count == 6, "бланк с заменённой числовой таблицей читается");
+            string key = model.Tables[ShiftIndex].TableKey;
+
+            // Heading «А» is [5], heading «Б» is [6-7]; the report's cells are [5-6] and [7]: the boundary moved by one.
+            List<TableSpec> report = SyntheticForm.Build();
+            report[ShiftIndex] = ShiftReport(SyntheticDocx.C("3", 2), SyntheticDocx.C("4"));
+            string reportPath = Path.Combine(folder, "shift-report.docx");
+            SyntheticDocx.Save(reportPath, "Синтетический бланк", report, SyntheticForm.Constant("0"));
+
+            ZoneReading reading = ReportReader.Read(reportPath, model, null);
+            CellReading a = FindInShift(reading, key, "А");
+            CellReading b = FindInShift(reading, key, "Б");
+            Check.True(a != null && b != null, "обе графы найдены в строке");
+            Check.True(a.State == ValueState.Number, "А: 2→2 сопоставлено, значение читается");
+            Check.Equal("3", a.Raw, "А получает физическую ячейку [5-6] целиком");
+            Check.True(b.State == ValueState.Number, "Б: 2→2 сопоставлено, значение читается");
+            Check.Equal("4", b.Raw, "Б получает физическую ячейку [7]");
+            Check.Contains(a.Note, "границы шапки и данных различаются", "в примечании указан сдвиг границ");
+
+            int mismatch = 0;
+            for (int i = 0; i < reading.Cells.Count; i++)
+            {
+                if (reading.Cells[i].TableKey == key && reading.Cells[i].State == ValueState.MergeMismatch) mismatch++;
+            }
+            Check.Equal(0, mismatch, "в таблице нет MergeMismatch после пары 2→2");
+        }
+
+        private static void TestShiftedBlockedWhenMerged()
+        {
+            string folder = Folder("shift-merged");
+            List<TableSpec> blank = SyntheticForm.Build();
+            blank[ShiftIndex] = ShiftBlank();   // a numeric table: the blank keeps 6 tables and 4 numeric ones
+            string template = Path.Combine(folder, "template.docx");
+            SyntheticDocx.Save(template, "Синтетический бланк", blank, SyntheticForm.Constant("0"));
+            TemplateModel model = TemplateExtractor.Extract(template);
+            Check.True(model.Tables.Count == 6, "бланк с заменённой числовой таблицей читается");
+            string key = model.Tables[ShiftIndex].TableKey;
+
+            // One physical cell [5-7] covers both headings: it is not one-to-one with the two graphs, so nothing is paired.
+            List<TableSpec> report = SyntheticForm.Build();
+            report[ShiftIndex] = ShiftReport(SyntheticDocx.C("3", 3));
+            string reportPath = Path.Combine(folder, "merged-report.docx");
+            SyntheticDocx.Save(reportPath, "Синтетический бланк", report, SyntheticForm.Constant("0"));
+
+            ZoneReading reading = ReportReader.Read(reportPath, model, null);
+            CellReading a = FindInShift(reading, key, "А");
+            CellReading b = FindInShift(reading, key, "Б");
+            Check.True(a != null && b != null, "обе графы найдены в строке");
+            Check.True(a.State == ValueState.MergeMismatch, "А: не сопоставлено, блок");
+            Check.True(b.State == ValueState.MergeMismatch, "Б: не сопоставлено, блок");
+            Check.True(a.State != ValueState.Number && b.State != ValueState.Number, "ни одна графа не получает число молча");
         }
 
         // ---------------------------------------------------------------- 27

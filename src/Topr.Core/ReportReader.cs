@@ -946,7 +946,9 @@ namespace Topr.Core
 
             // Physical cells that the segment rule proves to be one-to-one with the blank's graphs.
             Dictionary<CellModel, GridCell> segmentPairs = new Dictionary<CellModel, GridCell>();
+            HashSet<CellModel> shiftPairs = new HashSet<CellModel>();
             HashSet<GridCell> claimed = new HashSet<GridCell>();
+            MapByComponents(canon, canonRow, shape, cols, segmentPairs, shiftPairs, claimed, zone);
             MapBySegments(canon, canonRow, shape, cols, byKeySet, reportKeys, canonKeys, segmentPairs, claimed, zone);
 
             for (int i = 0; i < canonRow.Cells.Count; i++)
@@ -970,8 +972,10 @@ namespace Topr.Core
                 if (segmentPairs.TryGetValue(canonCell, out paired))
                 {
                     CellReading seg = ReadValue(canon, canonRow, canonCell, paired);
-                    seg.Note = (seg.Note.Length > 0 ? seg.Note + "; " : string.Empty) +
-                               "физические ячейки разбиты иначе, чем объединения шаблона; сопоставлено по порядку внутри сегмента";
+                    string how = shiftPairs.Contains(canonCell)
+                        ? "физические границы шапки и данных различаются; сопоставлено по порядку внутри совпадающего диапазона"
+                        : "физические ячейки разбиты иначе, чем объединения шаблона; сопоставлено по порядку внутри сегмента";
+                    seg.Note = (seg.Note.Length > 0 ? seg.Note + "; " : string.Empty) + how;
                     zone.Cells.Add(seg);
                     continue;
                 }
@@ -1073,6 +1077,147 @@ namespace Topr.Core
             return true;
         }
 
+        private sealed class HeaderPiece
+        {
+            public int Index;            // position of the blank cell in its row
+            public CellModel Cell;
+            public int Start;
+            public int End;
+            public bool Single;          // the blank cell holds exactly this one graph and is not structural
+        }
+
+        private static int FindRoot(int[] parent, int x)
+        {
+            while (parent[x] != x) x = parent[x];
+            return x;
+        }
+
+        /// <summary>
+        /// Shifted boundaries. The blank's graphs (their heading intervals in report grid positions) and the physical
+        /// cells of the row are joined into connected components by overlap, so a physical cell that straddles two
+        /// headings is kept together with both of them. A component is paired only when the proof is complete:
+        ///  • at least two graphs, each a single-graph blank position, in blank order equal to their physical order;
+        ///  • the heading intervals tile one range with no gaps, and the physical cells tile the same range with no gaps;
+        ///  • exactly as many physical cells as graphs, so each cell is paired with exactly one graph, in order.
+        /// Any other component is not paired: its cells stay on the existing rules, which block them with a listing.
+        /// </summary>
+        private static void MapByComponents(TableModel canon, RowModel canonRow, RowShape shape, List<ColumnModel> cols,
+                                            Dictionary<CellModel, GridCell> pairs, HashSet<CellModel> shiftPairs,
+                                            HashSet<GridCell> claimed, ZoneReading zone)
+        {
+            List<HeaderPiece> heads = new List<HeaderPiece>();
+            for (int i = 0; i < canonRow.Cells.Count; i++)
+            {
+                CellModel cell = canonRow.Cells[i];
+                for (int c = 0; c < cell.Columns.Count; c++)
+                {
+                    ColumnModel rc = FindReportColumn(cols, cell.Columns[c].Key);
+                    if (rc == null) continue;
+                    HeaderPiece piece = new HeaderPiece();
+                    piece.Index = i;
+                    piece.Cell = cell;
+                    piece.Start = rc.GridStart;
+                    piece.End = rc.GridEnd;
+                    piece.Single = cell.Columns.Count == 1 && !cell.StructuralNa;
+                    heads.Add(piece);
+                }
+            }
+
+            List<GridCell> data = shape.DataCells;
+            int h = heads.Count;
+            int n = h + data.Count;
+            if (h < 2 || data.Count < 2) return;
+
+            int[] parent = new int[n];
+            for (int i = 0; i < n; i++) parent[i] = i;
+            for (int a = 0; a < n; a++)
+            {
+                for (int b = a + 1; b < n; b++)
+                {
+                    int sa; int ea; int sb; int eb;
+                    if (a < h) { sa = heads[a].Start; ea = heads[a].End; } else { sa = data[a - h].ColumnStart; ea = data[a - h].ColumnEnd; }
+                    if (b < h) { sb = heads[b].Start; eb = heads[b].End; } else { sb = data[b - h].ColumnStart; eb = data[b - h].ColumnEnd; }
+                    if (ea < sb || eb < sa) continue;
+                    int ra = FindRoot(parent, a);
+                    int rb = FindRoot(parent, b);
+                    if (ra != rb) parent[rb] = ra;
+                }
+            }
+
+            // Components in order of their first member.
+            List<int> roots = new List<int>();
+            Dictionary<int, List<int>> members = new Dictionary<int, List<int>>();
+            for (int i = 0; i < n; i++)
+            {
+                int root = FindRoot(parent, i);
+                List<int> list;
+                if (!members.TryGetValue(root, out list))
+                {
+                    list = new List<int>();
+                    members[root] = list;
+                    roots.Add(root);
+                }
+                list.Add(i);
+            }
+
+            for (int r = 0; r < roots.Count; r++)
+            {
+                List<HeaderPiece> ch = new List<HeaderPiece>();
+                List<GridCell> cd = new List<GridCell>();
+                List<int> list = members[roots[r]];
+                for (int m = 0; m < list.Count; m++)
+                {
+                    if (list[m] < h) ch.Add(heads[list[m]]);
+                    else cd.Add(data[list[m] - h]);
+                }
+                if (ch.Count < 2 || ch.Count != cd.Count) continue;
+
+                ch.Sort(delegate (HeaderPiece x, HeaderPiece y) { return x.Start.CompareTo(y.Start); });
+                cd.Sort(delegate (GridCell x, GridCell y) { return x.ColumnStart.CompareTo(y.ColumnStart); });
+
+                bool ok = true;
+                for (int k = 0; k < ch.Count && ok; k++)
+                {
+                    if (!ch[k].Single) ok = false;
+                    else if (k > 0 && ch[k].Index <= ch[k - 1].Index) ok = false;        // blank order must equal physical order
+                    else if (k > 0 && ch[k].Start != ch[k - 1].End + 1) ok = false;      // headings tile with no gaps
+                    else if (claimed.Contains(cd[k])) ok = false;
+                }
+                if (!ok) continue;
+
+                int s = ch[0].Start;
+                int e = ch[ch.Count - 1].End;
+                if (cd[0].ColumnStart != s || cd[cd.Count - 1].ColumnEnd != e) continue;
+                for (int k = 1; k < cd.Count; k++)
+                {
+                    if (cd[k].ColumnStart != cd[k - 1].ColumnEnd + 1) { ok = false; break; }
+                }
+                if (!ok) continue;
+
+                // Identical boundaries are already paired one by one by heading: nothing shifted, nothing to add here.
+                bool identical = true;
+                for (int k = 0; k < ch.Count; k++)
+                {
+                    if (cd[k].ColumnStart != ch[k].Start || cd[k].ColumnEnd != ch[k].End) identical = false;
+                }
+                if (identical) continue;
+
+                for (int k = 0; k < ch.Count; k++)
+                {
+                    pairs[ch[k].Cell] = cd[k];
+                    shiftPairs.Add(ch[k].Cell);
+                    claimed.Add(cd[k]);
+                }
+
+                zone.Issues.Add(Severity.Info, "shift-order-mapped",
+                    canon.TableKey + ": строка «" + canonRow.DisplayPath + "»: границы шапки и физических ячеек различаются; " +
+                    ch.Count.ToString(CultureInfo.InvariantCulture) + " граф и " +
+                    cd.Count.ToString(CultureInfo.InvariantCulture) + " физических ячеек в диапазоне гр. " +
+                    (s + 1).ToString(CultureInfo.InvariantCulture) + "-" + (e + 1).ToString(CultureInfo.InvariantCulture) +
+                    " сопоставлены по порядку (" + ListCells(cd) + ")", zone.FileName);
+            }
+        }
+
         /// <summary>
         /// Segment rule. Inside a bounded run of blank cells that have no direct match, the report's physical cells
         /// are paired with the blank's cells by header order, but only when the proof is complete:
@@ -1100,10 +1245,10 @@ namespace Topr.Core
             int i2 = 0;
             while (i2 < canonRow.Cells.Count)
             {
-                if (!IsSegmentCandidate(canonRow.Cells[i2], byKeySet, cols)) { i2++; continue; }
+                if (pairs.ContainsKey(canonRow.Cells[i2]) || !IsSegmentCandidate(canonRow.Cells[i2], byKeySet, cols)) { i2++; continue; }
 
                 List<CellModel> run = new List<CellModel>();
-                while (i2 < canonRow.Cells.Count && IsSegmentCandidate(canonRow.Cells[i2], byKeySet, cols))
+                while (i2 < canonRow.Cells.Count && !pairs.ContainsKey(canonRow.Cells[i2]) && IsSegmentCandidate(canonRow.Cells[i2], byKeySet, cols))
                 {
                     run.Add(canonRow.Cells[i2]);
                     i2++;
