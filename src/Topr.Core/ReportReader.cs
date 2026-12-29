@@ -686,7 +686,8 @@ namespace Topr.Core
         private static void CheckUnnamedColumns(GridTable grid, List<ColumnModel> cols, int headerRows, string tableKey, ZoneReading zone)
         {
             int unnamed = 0;
-            int problems = 0;
+            List<string> problems = new List<string>();
+            HashSet<GridCell> seen = new HashSet<GridCell>();
             for (int c = 0; c < cols.Count; c++)
             {
                 if (cols[c].Key.Length > 0) continue;
@@ -699,44 +700,39 @@ namespace Topr.Core
                         GridRow row = grid.Rows[r];
                         if (row.IsBandRow) continue;
                         GridCell cell = row.CellAt(column);
-                        if (cell == null || TextNorm.Clean(cell.Text).Length == 0) continue;
+                        if (cell == null || seen.Contains(cell)) continue;
+                        string text = TextNorm.Clean(cell.Text);
+                        if (text.Length == 0) continue;
                         if (CoversNamedColumn(cell, cols)) continue;
-                        problems++;
+                        seen.Add(cell);
+                        // A number here is an isolated value: the row reader records it per field, with its row and
+                        // raw value, and it blocks unless that field is confirmed as excluded.
+                        if (IsValueText(text)) continue;
+                        problems.Add("физическая строка " + (r + 1).ToString(CultureInfo.InvariantCulture) +
+                                     ", позиция сетки " + (cell.ColumnStart + 1).ToString(CultureInfo.InvariantCulture) +
+                                     ": «" + text + "»");
                     }
                 }
             }
 
-            if (problems > 0)
+            if (problems.Count > 0)
             {
-                zone.Issues.Add(Severity.Error, "unnamed-column-value",
-                    tableKey + ": значения в колонке сетки без заголовка (ячеек: " + problems.ToString(CultureInfo.InvariantCulture) +
-                    "); их графа неизвестна — перестановка не выполняется", zone.FileName);
+                StringBuilder shown = new StringBuilder();
+                for (int i = 0; i < problems.Count && i < 5; i++)
+                {
+                    if (i > 0) shown.Append("; ");
+                    shown.Append(problems[i]);
+                }
+                zone.Issues.Add(Severity.Error, "unnamed-column-text",
+                    tableKey + ": текст в колонке сетки без заголовка (ячеек: " + problems.Count.ToString(CultureInfo.InvariantCulture) +
+                    "): " + shown.ToString() + ". Их графа неизвестна — перестановка не выполняется", zone.FileName);
             }
             else if (unnamed > 0)
             {
                 zone.Issues.Add(Severity.Info, "grid-column-unnamed",
                     tableKey + ": в сетке отчёта лишняя колонка без заголовка (" + unnamed.ToString(CultureInfo.InvariantCulture) +
-                    "); значений в ней нет, все графы бланка найдены по заголовкам", zone.FileName);
+                    "); текста в ней нет, все графы бланка найдены по заголовкам", zone.FileName);
             }
-        }
-
-        private static bool CoversNamedColumn(GridCell cell, List<ColumnModel> cols)
-        {
-            for (int c = 0; c < cols.Count; c++)
-            {
-                if (cols[c].Key.Length == 0) continue;
-                if (Intersects(cols[c], cell)) return true;
-            }
-            return false;
-        }
-
-        private static bool HasAnyText(RowShape shape)
-        {
-            for (int i = 0; i < shape.DataCells.Count; i++)
-            {
-                if (TextNorm.Clean(shape.DataCells[i].Text).Length > 0) return true;
-            }
-            return false;
         }
 
         /// <summary>The section 3.2 themes list, recognised by its first heading («Название темы»).</summary>
@@ -916,6 +912,15 @@ namespace Topr.Core
                 list.Add(cell);
             }
 
+            HashSet<string> canonKeys = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < canonRow.Cells.Count; i++) canonKeys.Add(canonRow.Cells[i].ColumnKey);
+
+            // Physical cells that the segment rule proves to be one-to-one with the blank's graphs.
+            Dictionary<CellModel, GridCell> segmentPairs = new Dictionary<CellModel, GridCell>();
+            HashSet<GridCell> claimed = new HashSet<GridCell>();
+            int firstNew = zone.Cells.Count;
+            MapBySegments(canon, canonRow, shape, cols, byKeySet, reportKeys, canonKeys, segmentPairs, claimed, zone);
+
             for (int i = 0; i < canonRow.Cells.Count; i++)
             {
                 CellModel canonCell = canonRow.Cells[i];
@@ -930,6 +935,16 @@ namespace Topr.Core
                 if (missingCols.Count == canonCell.Columns.Count)
                 {
                     AddMissingCell(zone, canon, canonRow, canonCell, ValueState.MissingColumn, "колонки нет в отчёте");
+                    continue;
+                }
+
+                GridCell paired;
+                if (segmentPairs.TryGetValue(canonCell, out paired))
+                {
+                    CellReading seg = ReadValue(canon, canonRow, canonCell, paired);
+                    seg.Note = (seg.Note.Length > 0 ? seg.Note + "; " : string.Empty) +
+                               "физические ячейки разбиты иначе, чем объединения шаблона; сопоставлено по порядку внутри сегмента";
+                    zone.Cells.Add(seg);
                     continue;
                 }
 
@@ -974,6 +989,8 @@ namespace Topr.Core
 
                 List<GridCell> orphanCells;
                 if (!byKeySet.TryGetValue(reportKeys[i], out orphanCells)) continue;
+                if (AllClaimed(orphanCells, claimed)) continue;
+
                 CellReading reading = new CellReading();
                 reading.TableKey = canon.TableKey;
                 reading.RowKey = canonRow.Key;
@@ -985,8 +1002,198 @@ namespace Topr.Core
                 reading.State = ValueState.Unmapped;
                 reading.Note = "в отчёте есть значение в позиции, которой нет в утверждённом шаблоне";
                 if (reading.Raw.Length > 0) zone.Cells.Add(reading);
-                byKeySet.Remove(reportKeys[i]);
             }
+
+            ExplainMergeMismatches(canonRow, shape, zone, firstNew);
+        }
+
+        private static bool AllClaimed(List<GridCell> cells, HashSet<GridCell> claimed)
+        {
+            for (int i = 0; i < cells.Count; i++)
+            {
+                if (!claimed.Contains(cells[i])) return false;
+            }
+            return true;
+        }
+
+        /// <summary>The only report column with this key, or null (absent or ambiguous).</summary>
+        private static ColumnModel FindReportColumn(List<ColumnModel> cols, string key)
+        {
+            ColumnModel found = null;
+            for (int c = 0; c < cols.Count; c++)
+            {
+                if (!string.Equals(cols[c].Key, key, StringComparison.Ordinal)) continue;
+                if (found != null) return null;
+                found = cols[c];
+            }
+            return found;
+        }
+
+        /// <summary>
+        /// A canonical cell that has no direct match and whose columns all exist in the report.
+        /// </summary>
+        private static bool IsSegmentCandidate(CellModel cell, Dictionary<string, List<GridCell>> byKeySet, List<ColumnModel> cols)
+        {
+            if (cell.StructuralNa || cell.Columns.Count == 0) return false;
+            if (byKeySet.ContainsKey(cell.ColumnKey)) return false;
+            for (int c = 0; c < cell.Columns.Count; c++)
+            {
+                if (FindReportColumn(cols, cell.Columns[c].Key) == null) return false;
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Segment rule. Inside a bounded run of blank cells that have no direct match, the report's physical cells
+        /// are paired with the blank's cells by header order, but only when the proof is complete:
+        ///  • the blank's cells of the run tile one grid range with no gaps, and it holds no unnamed positions;
+        ///  • every physical cell overlapping that range lies inside it, and there are exactly as many of them
+        ///    as the blank's cells, tiling the same range (the segment boundaries are the same);
+        /// The row must already be verified by its key (this is called only for matched rows). Otherwise nothing
+        /// is paired and the cells stay blocked with their physical listing.
+        /// </summary>
+        private static void MapBySegments(TableModel canon, RowModel canonRow, RowShape shape, List<ColumnModel> cols,
+                                          Dictionary<string, List<GridCell>> byKeySet, List<string> reportKeys,
+                                          HashSet<string> canonKeys, Dictionary<CellModel, GridCell> pairs,
+                                          HashSet<GridCell> claimed, ZoneReading zone)
+        {
+            List<GridCell> leftovers = new List<GridCell>();
+            for (int i = 0; i < reportKeys.Count; i++)
+            {
+                if (canonKeys.Contains(reportKeys[i])) continue;
+                List<GridCell> group;
+                if (byKeySet.TryGetValue(reportKeys[i], out group) && group.Count == 1) leftovers.Add(group[0]);
+            }
+            if (leftovers.Count == 0) return;
+            leftovers.Sort(delegate (GridCell a, GridCell b) { return a.ColumnStart.CompareTo(b.ColumnStart); });
+
+            int i2 = 0;
+            while (i2 < canonRow.Cells.Count)
+            {
+                if (!IsSegmentCandidate(canonRow.Cells[i2], byKeySet, cols)) { i2++; continue; }
+
+                List<CellModel> run = new List<CellModel>();
+                while (i2 < canonRow.Cells.Count && IsSegmentCandidate(canonRow.Cells[i2], byKeySet, cols))
+                {
+                    run.Add(canonRow.Cells[i2]);
+                    i2++;
+                }
+                TryMapSegment(canon, canonRow, shape, cols, run, leftovers, pairs, claimed, zone);
+            }
+        }
+
+        private static void TryMapSegment(TableModel canon, RowModel canonRow, RowShape shape, List<ColumnModel> cols,
+                                          List<CellModel> run, List<GridCell> leftovers,
+                                          Dictionary<CellModel, GridCell> pairs, HashSet<GridCell> claimed, ZoneReading zone)
+        {
+            // Range of every blank cell of the run, in report grid positions.
+            List<int> starts = new List<int>();
+            List<int> ends = new List<int>();
+            int start = int.MaxValue;
+            int end = int.MinValue;
+            int namedTotal = 0;
+            for (int k = 0; k < run.Count; k++)
+            {
+                int s = int.MaxValue;
+                int e = int.MinValue;
+                for (int c = 0; c < run[k].Columns.Count; c++)
+                {
+                    ColumnModel rc = FindReportColumn(cols, run[k].Columns[c].Key);
+                    if (rc == null) return;
+                    if (rc.GridStart < s) s = rc.GridStart;
+                    if (rc.GridEnd > e) e = rc.GridEnd;
+                }
+                starts.Add(s);
+                ends.Add(e);
+                namedTotal += run[k].Columns.Count;
+                if (s < start) start = s;
+                if (e > end) end = e;
+            }
+
+            // The blank's cells tile the range in order, with no gaps.
+            if (starts[0] != start) return;
+            for (int k = 1; k < run.Count; k++)
+            {
+                if (starts[k] != ends[k - 1] + 1) return;
+            }
+            if (ends[run.Count - 1] != end) return;
+
+            // No unnamed report positions inside the range, and exactly the run's graphs inside it.
+            int inside = 0;
+            for (int c = 0; c < cols.Count; c++)
+            {
+                if (cols[c].GridEnd < start || cols[c].GridStart > end) continue;
+                if (cols[c].Key.Length == 0) return;
+                inside++;
+            }
+            if (inside != namedTotal) return;
+
+            // Every physical cell that touches the range must be an unclaimed leftover lying entirely inside it.
+            List<GridCell> seg = new List<GridCell>();
+            for (int l = 0; l < leftovers.Count; l++)
+            {
+                GridCell g = leftovers[l];
+                if (g.ColumnEnd < start || g.ColumnStart > end) continue;
+                if (g.ColumnStart < start || g.ColumnEnd > end) return;   // crosses the boundary: no proof
+                if (claimed.Contains(g)) return;
+                seg.Add(g);
+            }
+            for (int d = 0; d < shape.DataCells.Count; d++)
+            {
+                GridCell dc = shape.DataCells[d];
+                if (dc.ColumnEnd < start || dc.ColumnStart > end) continue;
+                if (!seg.Contains(dc)) return;
+            }
+
+            // Same count, tiling the same range, in order.
+            if (seg.Count != run.Count) return;
+            seg.Sort(delegate (GridCell a, GridCell b) { return a.ColumnStart.CompareTo(b.ColumnStart); });
+            if (seg[0].ColumnStart != start) return;
+            for (int k = 1; k < seg.Count; k++)
+            {
+                if (seg[k].ColumnStart != seg[k - 1].ColumnEnd + 1) return;
+            }
+            if (seg[seg.Count - 1].ColumnEnd != end) return;
+
+            for (int k = 0; k < run.Count; k++)
+            {
+                pairs[run[k]] = seg[k];
+                claimed.Add(seg[k]);
+            }
+
+            zone.Issues.Add(Severity.Info, "segment-order-mapped",
+                canon.TableKey + ": строка «" + canonRow.DisplayPath + "»: " + run.Count.ToString(CultureInfo.InvariantCulture) +
+                " физических ячеек и " + run.Count.ToString(CultureInfo.InvariantCulture) +
+                " граф сегмента совпадают по границам; сопоставлено по порядку заголовков", zone.FileName);
+        }
+
+        /// <summary>Physical listing of a row, so a blocked merge can be checked by hand (grid positions and raw text).</summary>
+        private static void ExplainMergeMismatches(RowModel canonRow, RowShape shape, ZoneReading zone, int from)
+        {
+            string listing = null;
+            for (int i = from; i < zone.Cells.Count; i++)
+            {
+                CellReading r = zone.Cells[i];
+                if (r.State != ValueState.MergeMismatch || r.RowKey != canonRow.Key) continue;
+                if (listing == null) listing = PhysicalListing(shape);
+                r.Note = r.Note + ". Физические ячейки строки: " + listing;
+            }
+        }
+
+        private static string PhysicalListing(RowShape shape)
+        {
+            List<string> parts = new List<string>();
+            for (int i = 0; i < shape.DataCells.Count; i++)
+            {
+                GridCell cell = shape.DataCells[i];
+                string text = TextNorm.Clean(cell.Text);
+                if (text.Length > 24) text = text.Substring(0, 24) + "...";
+                string span = cell.ColumnSpan > 1
+                    ? (cell.ColumnStart + 1).ToString(CultureInfo.InvariantCulture) + "-" + (cell.ColumnEnd + 1).ToString(CultureInfo.InvariantCulture)
+                    : (cell.ColumnStart + 1).ToString(CultureInfo.InvariantCulture);
+                parts.Add("гр. " + span + " «" + text + "»");
+            }
+            return string.Join("; ", parts.ToArray());
         }
 
         /// <summary>

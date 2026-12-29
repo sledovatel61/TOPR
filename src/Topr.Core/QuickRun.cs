@@ -450,7 +450,8 @@ namespace Topr.Core
                 Block(result, slot.FileName,
                       "число вне граф бланка: строка «" + item.RowDisplay + "», значение «" + item.Raw +
                       "» (графа не определена; значение не присвоено ни одной графе)",
-                      "если это лишнее поле, подтвердите исключение именно этого поля; иначе исправьте отчёт");
+                      "если поле лишнее, исключите именно его: --exclude-isolated \"" + item.Signature +
+                      "\" (свод станет НЕПОЛНЫМ); иначе исправьте отчёт");
                 isolatedShown++;
             }
             if (isolatedHidden > 0)
@@ -642,6 +643,9 @@ namespace Topr.Core
         public string Output = string.Empty;
         public string Period = string.Empty;
         public string Template = string.Empty;
+
+        /// <summary>Signatures of isolated fields confirmed as excluded (repeatable --exclude-isolated).</summary>
+        public readonly List<string> ExcludeIsolated = new List<string>();
         public readonly List<string> Unknown = new List<string>();
 
         public static QuickArgs Parse(string[] args)
@@ -663,7 +667,8 @@ namespace Topr.Core
                 }
 
                 string key = name.ToLowerInvariant();
-                if (key != "--input" && key != "--output" && key != "--period" && key != "--template")
+                if (key != "--input" && key != "--output" && key != "--period" && key != "--template" &&
+                    key != "--exclude-isolated")
                 {
                     result.Unknown.Add(arg);
                     continue;
@@ -687,6 +692,7 @@ namespace Topr.Core
                     case "--output": result.Output = value; break;
                     case "--period": result.Period = value; break;
                     case "--template": result.Template = value; break;
+                    case "--exclude-isolated": result.ExcludeIsolated.Add(value); break;
                 }
             }
             return result;

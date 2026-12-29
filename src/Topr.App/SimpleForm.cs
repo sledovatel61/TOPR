@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -37,10 +38,12 @@ namespace Topr.App
         private bool _cliInput;     // --input given: applies to this session only, never saved
         private bool _cliOutput;    // --output given: applies to this session only
         private bool _loading;
+        private readonly List<string> _excludeIsolated = new List<string>();   // --exclude-isolated, this session only
 
         public SimpleForm(QuickArgs args)
         {
             if (args == null) args = new QuickArgs();
+            _excludeIsolated.AddRange(args.ExcludeIsolated);
             _loading = true;
             _store = new PeriodFolderStore(PeriodFolderStore.DefaultPath);
 
@@ -308,6 +311,7 @@ namespace Topr.App
                 request.OutputFolder = _outputFolder;
                 request.PeriodLabel = CurrentPeriod();
                 request.FilledCellsOnly = _chkFilled.Checked;
+                for (int x = 0; x < _excludeIsolated.Count; x++) request.ExcludedIsolated.Add(_excludeIsolated[x]);
 
                 ShowResult(QuickRun.Run(request));
             }
