@@ -21,6 +21,13 @@ namespace Topr.Core
         /// Off by default: an empty cell blocks the summary. Unknown or non-numeric values always block.
         /// </summary>
         public bool FilledCellsOnly;
+
+        /// <summary>
+        /// Isolated numbers the operator confirmed as excluded, one field at a time (IsolatedCell.Signature).
+        /// Every other isolated number blocks the summary. An excluded field makes the summary incomplete and
+        /// is written to the protocol. Nothing is excluded by default, and no whole file is excluded at once.
+        /// </summary>
+        public readonly HashSet<string> ExcludedIsolated = new HashSet<string>(StringComparer.Ordinal);
     }
 
     /// <summary>One thing that blocks the summary: which file, what is wrong, what to do about it.</summary>
@@ -49,6 +56,9 @@ namespace Topr.Core
         public readonly List<QuickSource> Sources = new List<QuickSource>();
         public readonly List<QuickProblem> Problems = new List<QuickProblem>();
         public string StatusLine = string.Empty;
+
+        /// <summary>Isolated numbers excluded by explicit confirmation of their field (for the protocol).</summary>
+        public readonly List<IsolatedCell> ExcludedIsolated = new List<IsolatedCell>();
     }
 
     /// <summary>
@@ -139,7 +149,7 @@ namespace Topr.Core
                           "уберите файл из папки отчётов");
                     continue;
                 }
-                CheckReport(slot, result, request.FilledCellsOnly);
+                CheckReport(slot, result, request.FilledCellsOnly, request.ExcludedIsolated);
             }
 
             // 5. Same content twice, or two different files for one explicit zone: never choose silently.
@@ -195,6 +205,13 @@ namespace Topr.Core
             result.Sources.Sort(delegate (QuickSource a, QuickSource b) { return string.Compare(a.Label, b.Label, StringComparison.CurrentCulture); });
 
             PilotSummary summary = SummaryEngine.Build(template, zones, request.PeriodLabel);
+            summary.ExcludedIsolated.AddRange(result.ExcludedIsolated);
+            if (summary.ExcludedIsolated.Count > 0)
+            {
+                summary.Issues.Add(Severity.Warning, "isolated-excluded",
+                    "исключено изолированных полей по явному подтверждению: " + summary.ExcludedIsolated.Count.ToString(CultureInfo.InvariantCulture) +
+                    ". Свод НЕПОЛНЫЙ; значения не присвоены графам; подробности — в протоколе.", string.Empty);
+            }
             for (int i = 0; i < summary.Issues.Count; i++)
             {
                 Issue issue = summary.Issues[i];
@@ -385,7 +402,7 @@ namespace Topr.Core
 
         // ------------------------------------------------------------------ one report
 
-        private static void CheckReport(ZoneSlot slot, QuickRunResult result, bool filledCellsOnly)
+        private static void CheckReport(ZoneSlot slot, QuickRunResult result, bool filledCellsOnly, HashSet<string> excludedIsolated)
         {
             ZoneReading reading = slot.Reading;
             if (reading == null || !reading.Readable)
@@ -412,6 +429,35 @@ namespace Topr.Core
                 Block(result, slot.FileName, reading.Issues[i].Message, "исправьте отчёт по сообщению; исходный файл не изменён");
             }
             if (errors > 0) return;
+
+            // A number outside every graph of the blank has no graph: it is never assigned to one. It blocks the
+            // summary unless its own field was explicitly confirmed as excluded (the summary is then incomplete).
+            int isolatedShown = 0;
+            int isolatedHidden = 0;
+            for (int i = 0; i < reading.Orphans.Count; i++)
+            {
+                IsolatedCell item = reading.Orphans[i];
+                if (excludedIsolated != null && excludedIsolated.Contains(item.Signature))
+                {
+                    result.ExcludedIsolated.Add(item);
+                    continue;
+                }
+                if (isolatedShown >= MaxCellProblemsPerFile)
+                {
+                    isolatedHidden++;
+                    continue;
+                }
+                Block(result, slot.FileName,
+                      "число вне граф бланка: строка «" + item.RowDisplay + "», значение «" + item.Raw +
+                      "» (графа не определена; значение не присвоено ни одной графе)",
+                      "если это лишнее поле, подтвердите исключение именно этого поля; иначе исправьте отчёт");
+                isolatedShown++;
+            }
+            if (isolatedHidden > 0)
+            {
+                Block(result, slot.FileName, "ещё изолированных чисел: " + isolatedHidden.ToString(CultureInfo.InvariantCulture),
+                      "исправьте отчёт по списку выше");
+            }
 
             if (!reading.StructureComplete)
             {

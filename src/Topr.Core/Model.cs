@@ -20,6 +20,12 @@ namespace Topr.Core
         public string Key;
         public string Display;
         public int GridStart;
+
+        /// <summary>
+        /// Last grid position of the column. A physical heading cell spanning several grid positions is ONE column
+        /// covering GridStart..GridEnd; the grid positions inside it are not separate columns.
+        /// </summary>
+        public int GridEnd;
     }
 
     /// <summary>

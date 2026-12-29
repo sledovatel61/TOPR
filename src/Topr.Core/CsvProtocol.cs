@@ -97,6 +97,15 @@ namespace Topr.Core
                                       issue.Message + (issue.Where.Length > 0 ? " @" + issue.Where : string.Empty)));
                 }
 
+                for (int i = 0; i < summary.ExcludedIsolated.Count; i++)
+                {
+                    IsolatedCell item = summary.ExcludedIsolated[i];
+                    sb.AppendLine(Row("ISOLATED", summary.Period, "", "", item.TableKey, "", item.RowDisplay,
+                                      item.Column.ToString(CultureInfo.InvariantCulture), "EXCLUDED", item.Raw,
+                                      "", "", "", "", "", "", "", item.FileName, "",
+                                      "исключено по явному подтверждению поля; графа не определена; значение не присвоено; свод НЕПОЛНЫЙ"));
+                }
+
                 File.WriteAllText(path, sb.ToString(), new UTF8Encoding(true));
                 return true;
             }

@@ -87,14 +87,18 @@ namespace Topr.Core
             List<ColumnModel> columns = new List<ColumnModel>();
             if (headerRows <= 0) return columns;
 
+            GridCell[] previousPhysical = null;
+            ColumnModel previous = null;
             for (int column = dataStart; column < grid.GridColumns; column++)
             {
                 List<string> parts = new List<string>();
                 List<string> display = new List<string>();
+                GridCell[] physical = new GridCell[headerRows];
 
                 for (int h = 0; h < headerRows && h < grid.Rows.Count; h++)
                 {
                     GridCell cell = grid.Rows[h].CellAt(column);
+                    physical[h] = cell;
                     if (cell == null) continue;
                     string key = TextNorm.Key(cell.Text);
                     if (key.Length == 0) continue;
@@ -103,13 +107,37 @@ namespace Topr.Core
                     display.Add(TextNorm.Clean(cell.Text));
                 }
 
+                // One physical heading cell that spans several grid positions is ONE column: the same cell
+                // object in every header row. Grid positions are never counted as separate graphs.
+                // Only a NAMED physical heading merges. An unnamed span (a label area) keeps its per-position
+                // columns, as before, so the blank's own structure does not change.
+                if (previous != null && previous.Key.Length > 0 && SamePhysicalHeading(previousPhysical, physical))
+                {
+                    previous.GridEnd = column;
+                    continue;
+                }
+
                 ColumnModel model = new ColumnModel();
                 model.Key = TextNorm.Join(" / ", parts);
                 model.Display = TextNorm.Join(" > ", display);
                 model.GridStart = column;
+                model.GridEnd = column;
                 columns.Add(model);
+                previous = model;
+                previousPhysical = physical;
             }
             return columns;
+        }
+
+        private static bool SamePhysicalHeading(GridCell[] a, GridCell[] b)
+        {
+            if (a == null || b == null || a.Length != b.Length) return false;
+            for (int h = 0; h < a.Length; h++)
+            {
+                if (a[h] == null || b[h] == null) return false;
+                if (!object.ReferenceEquals(a[h], b[h])) return false;
+            }
+            return true;
         }
 
         /// <summary>

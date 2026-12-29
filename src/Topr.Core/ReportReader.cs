@@ -101,6 +101,9 @@ namespace Topr.Core
         public readonly List<ThemeRowReading> Themes = new List<ThemeRowReading>();
         public readonly List<string> Notes = new List<string>();
 
+        /// <summary>Numbers that belong to no graph of the blank. Never assigned to a column; blocks unless confirmed.</summary>
+        public readonly List<IsolatedCell> Orphans = new List<IsolatedCell>();
+
         public int CountOf(ValueState state)
         {
             int n = 0;
@@ -160,6 +163,20 @@ namespace Topr.Core
     /// Reads one report against the canonical template. Nothing is ever invented: an unknown
     /// structure, an ambiguous permutation or a gap becomes an explicit isolated state.
     /// </summary>
+    /// <summary>A number in a data row that covers no graph of the blank. Shown exactly as it stands.</summary>
+    public sealed class IsolatedCell
+    {
+        public string FileName = string.Empty;
+        public string TableKey = string.Empty;
+        public string RowKey = string.Empty;
+        public string RowDisplay = string.Empty;
+        public int Column;
+        public string Raw = string.Empty;
+
+        /// <summary>Stable identity of this field: file, table, row and grid position.</summary>
+        public string Signature = string.Empty;
+    }
+
     public static class ReportReader
     {
         public static ZoneReading Read(string path, TemplateModel template, IDictionary<string, string> rowBindings)
@@ -363,6 +380,9 @@ namespace Topr.Core
 
                 zone.Notes.Add("Раздел 3.2 (темы, знак «+») прочитан как список (" + zone.Themes.Count +
                                " стр.) и НЕ сводится автоматически.");
+                zone.Issues.Add(Severity.Warning, "themes-manual",
+                    "таблица «Название темы» прочитана как список и помечена для ручной обработки; " +
+                    "она не сводится и не блокирует числовые таблицы.", zone.FileName);
                 return;
             }
 
@@ -548,6 +568,7 @@ namespace Topr.Core
                                 "и не может быть прочитана однозначно", zone.FileName);
                         }
                     }
+                    AddUnmatchedOrphans(canon, shape, cols, zone);
                     continue;
                 }
 
@@ -670,16 +691,18 @@ namespace Topr.Core
             {
                 if (cols[c].Key.Length > 0) continue;
                 unnamed++;
-                int column = cols[c].GridStart;
 
-                for (int r = headerRows; r < grid.Rows.Count; r++)
+                for (int column = cols[c].GridStart; column <= cols[c].GridEnd; column++)
                 {
-                    GridRow row = grid.Rows[r];
-                    if (row.IsBandRow) continue;
-                    GridCell cell = row.CellAt(column);
-                    if (cell == null || TextNorm.Clean(cell.Text).Length == 0) continue;
-                    if (CoversNamedColumn(cell, cols)) continue;
-                    problems++;
+                    for (int r = headerRows; r < grid.Rows.Count; r++)
+                    {
+                        GridRow row = grid.Rows[r];
+                        if (row.IsBandRow) continue;
+                        GridCell cell = row.CellAt(column);
+                        if (cell == null || TextNorm.Clean(cell.Text).Length == 0) continue;
+                        if (CoversNamedColumn(cell, cols)) continue;
+                        problems++;
+                    }
                 }
             }
 
@@ -702,7 +725,7 @@ namespace Topr.Core
             for (int c = 0; c < cols.Count; c++)
             {
                 if (cols[c].Key.Length == 0) continue;
-                if (cols[c].GridStart >= cell.ColumnStart && cols[c].GridStart <= cell.ColumnEnd) return true;
+                if (Intersects(cols[c], cell)) return true;
             }
             return false;
         }
@@ -856,8 +879,9 @@ namespace Topr.Core
         private static void ReadRowCells(TableModel canon, RowModel canonRow, RowShape shape,
                                          Dictionary<string, int> columnMap, List<ColumnModel> cols, ZoneReading zone)
         {
-            // Report cells grouped by the set of canonical column keys they cover.
-            Dictionary<string, GridCell> byKeySet = new Dictionary<string, GridCell>();
+            // Report cells grouped by the set of canonical column keys they physically cover. A cell is tied to a
+            // canonical position only through the graphs it covers; nothing is matched by position or by guess.
+            Dictionary<string, List<GridCell>> byKeySet = new Dictionary<string, List<GridCell>>();
             List<string> reportKeys = new List<string>();
 
             for (int i = 0; i < shape.DataCells.Count; i++)
@@ -866,25 +890,35 @@ namespace Topr.Core
                 List<string> keys = new List<string>();
                 for (int c = 0; c < cols.Count; c++)
                 {
-                    if (cols[c].GridStart < cell.ColumnStart || cols[c].GridStart > cell.ColumnEnd) continue;
+                    if (!Intersects(cols[c], cell)) continue;
                     string key = cols[c].Key;
                     if (key.Length == 0) continue;
-                    int mapped;
-                    if (columnMap.TryGetValue(key, out mapped) && mapped == cols[c].GridStart) keys.Add(key);
+                    if (columnMap.ContainsKey(key)) keys.Add(key);
                 }
 
                 string setKey = string.Join(" + ", keys.ToArray());
-                if (setKey.Length == 0) continue;
-                if (!byKeySet.ContainsKey(setKey)) byKeySet[setKey] = cell;
-                reportKeys.Add(setKey);
-            }
+                if (setKey.Length == 0)
+                {
+                    // Covers no graph of the blank: a number here is isolated. Recorded, never assigned to a graph.
+                    // Label text in a label area is not a value and is ignored, as before.
+                    string raw = TextNorm.Clean(cell.Text);
+                    if (IsValueText(raw)) AddIsolated(canon, canonRow, cell, raw, zone);
+                    continue;
+                }
 
-            List<bool> usedCanonical = new List<bool>();
+                List<GridCell> list;
+                if (!byKeySet.TryGetValue(setKey, out list))
+                {
+                    list = new List<GridCell>();
+                    byKeySet[setKey] = list;
+                    reportKeys.Add(setKey);
+                }
+                list.Add(cell);
+            }
 
             for (int i = 0; i < canonRow.Cells.Count; i++)
             {
                 CellModel canonCell = canonRow.Cells[i];
-                usedCanonical.Add(false);
                 string setKey = canonCell.ColumnKey;
 
                 List<string> missingCols = new List<string>();
@@ -899,20 +933,19 @@ namespace Topr.Core
                     continue;
                 }
 
-                GridCell reportCell;
-                if (byKeySet.TryGetValue(setKey, out reportCell))
+                List<GridCell> cellsAt;
+                if (byKeySet.TryGetValue(setKey, out cellsAt))
                 {
-                    usedCanonical[i] = true;
                     if (canonCell.StructuralNa)
                     {
-                        CellReading na = MakeReading(canon, canonRow, canonCell, reportCell, ValueState.StructuralNa);
+                        CellReading na = MakeReading(canon, canonRow, canonCell, cellsAt[0], ValueState.StructuralNa);
                         na.Note = canonCell.NaReason;
-                        na.Raw = reportCell.Text;
+                        na.Raw = cellsAt[0].Text;
                         zone.Cells.Add(na);
                     }
                     else
                     {
-                        zone.Cells.Add(ReadValue(canon, canonRow, canonCell, reportCell));
+                        zone.Cells.Add(ReadPosition(canon, canonRow, canonCell, cellsAt));
                     }
                     continue;
                 }
@@ -939,8 +972,8 @@ namespace Topr.Core
                 }
                 if (mapped) continue;
 
-                GridCell orphan;
-                if (!byKeySet.TryGetValue(reportKeys[i], out orphan)) continue;
+                List<GridCell> orphanCells;
+                if (!byKeySet.TryGetValue(reportKeys[i], out orphanCells)) continue;
                 CellReading reading = new CellReading();
                 reading.TableKey = canon.TableKey;
                 reading.RowKey = canonRow.Key;
@@ -948,11 +981,89 @@ namespace Topr.Core
                 reading.ColumnKey = reportKeys[i];
                 reading.ColumnDisplay = reportKeys[i];
                 reading.FieldKey = canon.TableKey + "|" + canonRow.Key + "|" + reportKeys[i];
-                reading.Raw = TextNorm.Clean(orphan.Text);
+                reading.Raw = TextNorm.Clean(orphanCells[0].Text);
                 reading.State = ValueState.Unmapped;
                 reading.Note = "в отчёте есть значение в позиции, которой нет в утверждённом шаблоне";
                 if (reading.Raw.Length > 0) zone.Cells.Add(reading);
                 byKeySet.Remove(reportKeys[i]);
+            }
+        }
+
+        /// <summary>
+        /// One canonical position read from one or more physical cells that cover the same graphs.
+        /// A split cell (two physical cells in one graph) is unambiguous when only one of them carries a value;
+        /// several values in one graph block the position. Nothing is chosen silently.
+        /// </summary>
+        private static CellReading ReadPosition(TableModel canon, RowModel canonRow, CellModel canonCell, List<GridCell> cells)
+        {
+            if (cells.Count == 1) return ReadValue(canon, canonRow, canonCell, cells[0]);
+
+            List<GridCell> filled = new List<GridCell>();
+            for (int i = 0; i < cells.Count; i++)
+            {
+                if (TextNorm.Clean(cells[i].Text).Length > 0) filled.Add(cells[i]);
+            }
+            if (filled.Count == 0) return ReadValue(canon, canonRow, canonCell, cells[0]);
+            if (filled.Count == 1) return ReadValue(canon, canonRow, canonCell, filled[0]);
+
+            CellReading reading = MakeReading(canon, canonRow, canonCell, cells[0], ValueState.MergeMismatch);
+            List<string> raws = new List<string>();
+            for (int i = 0; i < filled.Count; i++) raws.Add(TextNorm.Clean(filled[i].Text));
+            reading.Raw = string.Join(" | ", raws.ToArray());
+            reading.Note = "в одной графе несколько ячеек со значениями (" + filled.Count.ToString(CultureInfo.InvariantCulture) +
+                           "): блок, выбор не делается";
+            return reading;
+        }
+
+        /// <summary>Grid range of a report column (GridStart..GridEnd) overlaps the physical cell.</summary>
+        /// <summary>A value is any text with a digit in it. Plain label text in a label area is not a value.</summary>
+        private static bool IsValueText(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return false;
+            for (int i = 0; i < raw.Length; i++)
+            {
+                if (raw[i] >= '0' && raw[i] <= '9') return true;
+            }
+            return false;
+        }
+
+        private static bool Intersects(ColumnModel column, GridCell cell)
+        {
+            return column.GridEnd >= cell.ColumnStart && column.GridStart <= cell.ColumnEnd;
+        }
+
+        private static void AddIsolated(TableModel canon, RowModel canonRow, GridCell cell, string raw, ZoneReading zone)
+        {
+            AddIsolatedRaw(canon.TableKey, canonRow.Key, canonRow.DisplayPath, cell, raw, zone);
+        }
+
+        private static void AddIsolatedRaw(string tableKey, string rowKey, string rowDisplay, GridCell cell, string raw, ZoneReading zone)
+        {
+            IsolatedCell item = new IsolatedCell();
+            item.FileName = zone.FileName;
+            item.TableKey = tableKey;
+            item.RowKey = rowKey;
+            item.RowDisplay = rowDisplay;
+            item.Column = cell.ColumnStart;
+            item.Raw = raw;
+            item.Signature = zone.FileName + "|" + tableKey + "|" + rowKey + "|" +
+                             cell.ColumnStart.ToString(CultureInfo.InvariantCulture);
+            zone.Orphans.Add(item);
+        }
+
+        /// <summary>
+        /// A row that resolves to no template row still carries its numbers: any value that covers no graph of the
+        /// blank is recorded as an isolated value, never dropped silently.
+        /// </summary>
+        private static void AddUnmatchedOrphans(TableModel canon, RowShape shape, List<ColumnModel> cols, ZoneReading zone)
+        {
+            for (int i = 0; i < shape.DataCells.Count; i++)
+            {
+                GridCell cell = shape.DataCells[i];
+                if (CoversNamedColumn(cell, cols)) continue;
+                string raw = TextNorm.Clean(cell.Text);
+                if (!IsValueText(raw)) continue;
+                AddIsolatedRaw(canon.TableKey, shape.Key, shape.DisplayPath, cell, raw, zone);
             }
         }
 

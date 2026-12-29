@@ -107,12 +107,18 @@ namespace Topr.Core
         public int NoValuePositions;
 
         /// <summary>
+        /// Isolated numbers (outside every graph of the blank) that the operator excluded field by field.
+        /// Each one makes the summary incomplete and is listed in the protocol. Never assigned to a graph.
+        /// </summary>
+        public readonly List<IsolatedCell> ExcludedIsolated = new List<IsolatedCell>();
+
+        /// <summary>
         /// True when some summable position has no value, or a value is missing in some zone. Such a summary
         /// is marked incomplete everywhere and must come with a protocol. Empty cells are never counted as zero.
         /// </summary>
         public bool Incomplete
         {
-            get { return EmptyPositions > 0 || NoValuePositions > 0; }
+            get { return EmptyPositions > 0 || NoValuePositions > 0 || ExcludedIsolated.Count > 0; }
         }
 
         public const bool AdditivityApproved = false;
@@ -122,7 +128,7 @@ namespace Topr.Core
             get
             {
                 string head = Incomplete
-                    ? "ТЕСТОВЫЙ СВОД (пилот, НЕПОЛНЫЙ): пустые ячейки не считались нулём; протокол — отдельный файл."
+                    ? "ТЕСТОВЫЙ СВОД (пилот, НЕПОЛНЫЙ): пустые ячейки и исключённые изолированные поля не считались; протокол — отдельный файл."
                     : "ТЕСТОВЫЙ СВОД (пилот): карта аддитивности не утверждена, официальным отчётом не является.";
                 return head +
                        " Период: " + (Period.Length == 0 ? "не указан" : Period) +
