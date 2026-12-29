@@ -88,6 +88,8 @@ namespace Topr.Tests
             Run("21. Ключи строк: пробелы и знаки не меняют идентичность, коллизии блокируются", TestCompactKeys);
             Run("22. Старый .doc: исходный файл не меняется, без Word — понятная ошибка", TestLegacyDocNoChange);
             Run("23. Текст ячейки: runs склеиваются без пробела, реальные разделители сохраняются", TestCellText);
+            Run("24. Лишнее число в подписи и строка-итог: диагноз без подстановки", TestLabelDiagnostics);
+            Run("25. Свод по заполненным ячейкам: пустые не нули, НЕПОЛНЫЙ, протокол; неизвестное блокирует", TestFilledCellsOnly);
 
             Console.WriteLine();
             Console.WriteLine("Пройдено проверок: " + Check.Passed + ", ошибок: " + Check.Failures.Count);
@@ -1246,6 +1248,85 @@ namespace Topr.Tests
                        "склеенная ячейка читается как 72");
             Check.True(!TextNorm.TryParseCount(Grid.ReadCellText(tabbed), out long notNumber),
                        "7 и 2 через табуляцию не читаются как число");
+        }
+
+        // ---------------------------------------------------------------- 24
+        private static void TestLabelDiagnostics()
+        {
+            // The label «Всего (ст.ст. 105-107 УК РФ) 0»: the number stays in the key and is never dropped.
+            Check.Equal("ВСЕГОСТСТ105-107УКРФ0", TextNorm.Key("Всего (ст.ст. 105-107 УК РФ) 0"), "число в подписи остаётся в ключе");
+            Check.Equal("ВСЕГОСТСТ105-107УКРФ", ReportReader.WithoutTrailingDigits("ВСЕГОСТСТ105-107УКРФ0"), "хвостовое число отделяется только для диагноза");
+            Check.Equal("ВСЕГОСТСТ105-107УКРФ", ReportReader.WithoutTrailingDigits("ВСЕГОСТСТ105-107УКРФ"), "ключ без хвоста не меняется");
+            Check.Equal(string.Empty, ReportReader.WithoutTrailingDigits(string.Empty), "пустой ключ");
+
+            // Rows under a total: the total's key is a prefix followed by '|'; the sibling with the same text is not below it.
+            TableModel table = new TableModel();
+            table.Rows.Add(MakeRow("БЛОК|ВСЕГО"));
+            table.Rows.Add(MakeRow("БЛОК|ВСЕГО|ИЗНИХ"));
+            table.Rows.Add(MakeRow("БЛОК|ВСЕГО|ИЗНИХ|ПРОШЛЫХ"));
+            table.Rows.Add(MakeRow("БЛОК|ВСЕГОX"));
+            table.Rows.Add(MakeRow("БЛОК|ДРУГОЕ"));
+            Check.Equal(2, ReportReader.CountRowsBelow(table, "БЛОК|ВСЕГО"), "строки под итогом считаются по ключу");
+            Check.Equal(0, ReportReader.CountRowsBelow(table, "БЛОК|ДРУГОЕ"), "без дочерних строк");
+        }
+
+        private static RowModel MakeRow(string key)
+        {
+            RowModel row = new RowModel();
+            row.Key = key;
+            row.DisplayPath = key;
+            return row;
+        }
+
+        // ---------------------------------------------------------------- 25
+        private static void TestFilledCellsOnly()
+        {
+            string templateDir = Folder("filled-tpl");
+            string template = MakeTemplate(templateDir);
+            string outDir = Path.Combine(_root, "filled-out");
+
+            // Two reports, each with some empty cells (the first value of every table) and otherwise «2» / «5».
+            string inDir = Folder("filled-in");
+            MakeReport(inDir, "Зона 1.docx", (t, r, o) => o == 0 ? "" : "2");
+            MakeReport(inDir, "Зона 2.docx", (t, r, o) => o == 0 ? "" : "5");
+
+            // 1. Strict mode (default): an empty cell blocks, nothing is written.
+            QuickRunRequest strict = new QuickRunRequest();
+            strict.TemplatePath = template; strict.InputFolder = inDir; strict.OutputFolder = outDir; strict.PeriodLabel = "p";
+            QuickRunResult strictRes = QuickRun.Run(strict);
+            Check.False(strictRes.Built, "пустые ячейки блокируют свод по умолчанию");
+            Check.Equal(string.Empty, strictRes.ProtocolPath, "в строгом режиме протокола нет");
+
+            // 2. Filled-cells mode: a NEW summary, marked incomplete, with a protocol next to it.
+            QuickRunRequest filled = new QuickRunRequest();
+            filled.TemplatePath = template; filled.InputFolder = inDir; filled.OutputFolder = outDir; filled.PeriodLabel = "p";
+            filled.FilledCellsOnly = true;
+            QuickRunResult res = QuickRun.Run(filled);
+            Check.True(res.Built, "свод по заполненным собран: " + ProblemsText(res));
+            Check.True(File.Exists(res.OutputPath), "свод записан");
+            Check.True(File.Exists(res.ProtocolPath), "протокол записан рядом");
+            Check.Contains(res.StatusLine, "НЕПОЛНЫЙ", "статус говорит о неполном своде");
+            Check.Contains(res.StatusLine, "не считались нулём", "статус говорит, что пустые не нули");
+
+            // 3. Nothing filled at all: the total is empty, the summary is still incomplete, not an error.
+            string emptyIn = Folder("filled-empty");
+            MakeReport(emptyIn, "Зона 1.docx", (t, r, o) => "");
+            QuickRunRequest empty = new QuickRunRequest();
+            empty.TemplatePath = template; empty.InputFolder = emptyIn; empty.OutputFolder = outDir; empty.PeriodLabel = "p";
+            empty.FilledCellsOnly = true;
+            QuickRunResult emptyRes = QuickRun.Run(empty);
+            Check.True(emptyRes.Built, "без единого значения свод помечается неполным, а не падает: " + ProblemsText(emptyRes));
+            Check.Contains(emptyRes.StatusLine, "НЕПОЛНЫЙ", "без значений — неполный");
+
+            // 4. A value that is not a number still blocks in the filled-cells mode: nothing is guessed.
+            string badIn = Folder("filled-bad");
+            MakeReport(badIn, "Зона 1.docx", (t, r, o) => o == 0 ? "" : "abc");
+            QuickRunRequest bad = new QuickRunRequest();
+            bad.TemplatePath = template; bad.InputFolder = badIn; bad.OutputFolder = outDir; bad.PeriodLabel = "p";
+            bad.FilledCellsOnly = true;
+            QuickRunResult badRes = QuickRun.Run(bad);
+            Check.False(badRes.Built, "нечисловое значение блокирует и в режиме заполненных");
+            Check.Contains(ProblemsText(badRes), "abc", "значение названо в списке");
         }
     }
 }

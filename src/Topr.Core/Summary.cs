@@ -100,13 +100,31 @@ namespace Topr.Core
         public int SummablePositions;
         public int NaPositions;
 
+        /// <summary>Summable positions where at least one accepted zone left the cell empty (not counted as zero).</summary>
+        public int EmptyPositions;
+
+        /// <summary>Summable positions with no value in any accepted zone: the total stays empty.</summary>
+        public int NoValuePositions;
+
+        /// <summary>
+        /// True when some summable position has no value, or a value is missing in some zone. Such a summary
+        /// is marked incomplete everywhere and must come with a protocol. Empty cells are never counted as zero.
+        /// </summary>
+        public bool Incomplete
+        {
+            get { return EmptyPositions > 0 || NoValuePositions > 0; }
+        }
+
         public const bool AdditivityApproved = false;
 
         public string MarkerLine
         {
             get
             {
-                return "ТЕСТОВЫЙ СВОД (пилот): карта аддитивности не утверждена, официальным отчётом не является." +
+                string head = Incomplete
+                    ? "ТЕСТОВЫЙ СВОД (пилот, НЕПОЛНЫЙ): пустые ячейки не считались нулём; протокол — отдельный файл."
+                    : "ТЕСТОВЫЙ СВОД (пилот): карта аддитивности не утверждена, официальным отчётом не является.";
+                return head +
                        " Период: " + (Period.Length == 0 ? "не указан" : Period) +
                        "; принятых зон: " + Zones.Count + "; создан: " + CreatedLocal.ToString("yyyy-MM-dd HH:mm");
             }
@@ -246,9 +264,22 @@ namespace Topr.Core
             for (int f = 0; f < summary.Fields.Count; f++)
             {
                 FieldAggregate field = summary.Fields[f];
-                if (field.StructuralNa || field.Included > 0) continue;
-                if (field.Isolated > 0) isolatedOnly++;
-                else if (field.Empties > 0) emptyOnly++;
+                if (field.StructuralNa) continue;
+                if (field.Empties > 0) summary.EmptyPositions += field.PositionCount;
+                if (field.Included == 0)
+                {
+                    summary.NoValuePositions += field.PositionCount;
+                    if (field.Isolated > 0) isolatedOnly++;
+                    else if (field.Empties > 0) emptyOnly++;
+                }
+            }
+
+            if (summary.Incomplete)
+            {
+                summary.Issues.Add(Severity.Warning, "summary-incomplete",
+                    "свод НЕПОЛНЫЙ: позиций с пустыми ячейками в зонах — " + summary.EmptyPositions +
+                    "; позиций без значения ни в одной зоне (итог пуст) — " + summary.NoValuePositions +
+                    ". Пустые ячейки не считаны нулём. Подробности — в протоколе.", string.Empty);
             }
 
             if (isolatedOnly > 0)

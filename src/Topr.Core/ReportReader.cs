@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Xml.Linq;
@@ -505,6 +506,7 @@ namespace Topr.Core
                     if (shape.HasLabel && !zone.UnmatchedRows.ContainsKey(shape.Key))
                     {
                         zone.UnmatchedRows[shape.Key] = shape.DisplayPath;
+                        AddTrailingNumberDiagnostic(canon, shape, zone);
                     }
                     continue;
                 }
@@ -527,7 +529,17 @@ namespace Topr.Core
             {
                 RowModel canonRow = canon.Rows[r];
                 if (matched.ContainsKey(canonRow.Key)) continue;
-                AddMissingRow(zone, canon, canonRow, ValueState.MissingRow, "строка отсутствует в отчёте");
+
+                string note = "строка отсутствует в отчёте";
+                int below = CountRowsBelow(canon, canonRow.Key);
+                if (below > 0)
+                {
+                    // A total without its row: the rows under it cannot be checked against it.
+                    note = "в отчёте нет строки-итога «" + canonRow.DisplayPath + "»; от неё зависят " +
+                           below.ToString(CultureInfo.InvariantCulture) + " строк(и) ниже. " +
+                           "Итог не подставляется и не вычисляется из дочерних строк.";
+                }
+                AddMissingRow(zone, canon, canonRow, ValueState.MissingRow, note);
             }
 
             structHash.Append(canon.TableKey).Append(':');
@@ -535,6 +547,50 @@ namespace Topr.Core
             structHash.Append('#');
             for (int i = 0; i < shapes.Count; i++) structHash.Append(shapes[i].Key).Append('|');
             structHash.Append(';');
+        }
+
+        /// <summary>
+        /// Rows of the template that lie under the given row (its children, grandchildren, ...). Found by the
+        /// key: a child's key is the parent's key followed by '|'. The key is the identity, not the position.
+        /// </summary>
+        public static int CountRowsBelow(TableModel canon, string key)
+        {
+            if (string.IsNullOrEmpty(key)) return 0;
+            string prefix = key + "|";
+            int n = 0;
+            for (int i = 0; i < canon.Rows.Count; i++)
+            {
+                if (canon.Rows[i].Key.StartsWith(prefix, StringComparison.Ordinal)) n++;
+            }
+            return n;
+        }
+
+        /// <summary>The key without its trailing digits: «ВСЕГОСТСТ105-107УКРФ0» gives «ВСЕГОСТСТ105-107УКРФ».</summary>
+        public static string WithoutTrailingDigits(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return string.Empty;
+            int end = key.Length;
+            while (end > 0 && key[end - 1] >= '0' && key[end - 1] <= '9') end--;
+            return key.Substring(0, end);
+        }
+
+        /// <summary>
+        /// A report row whose label is a template label followed by a number («Всего (…) 0») is NOT matched and
+        /// NOT repaired: the number may be a real value that sits in the label cell. The zone is blocked with
+        /// the exact diagnosis instead.
+        /// </summary>
+        private static void AddTrailingNumberDiagnostic(TableModel canon, RowShape shape, ZoneReading zone)
+        {
+            string twin = WithoutTrailingDigits(shape.Key);
+            if (twin.Length == 0 || twin.Length == shape.Key.Length) return;
+            if (canon.FindRow(twin) == null) return;
+
+            string number = shape.Key.Substring(twin.Length);
+            zone.Issues.Add(Severity.Error, "label-number",
+                "строка «" + shape.DisplayPath + "»: после названия строки бланка в ячейке подписи стоит число «" +
+                number + "». Строка не сопоставлена. Число автоматически не отбрасывается: если это значение " +
+                "показателя, оно должно стоять в ячейке значения; если опечатка в подписи, исправьте подпись.",
+                zone.FileName);
         }
 
         private static void ReadRowCells(TableModel canon, RowModel canonRow, RowShape shape,

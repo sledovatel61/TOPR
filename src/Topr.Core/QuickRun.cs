@@ -14,6 +14,13 @@ namespace Topr.Core
         public string InputFolder = string.Empty;
         public string OutputFolder = string.Empty;
         public string PeriodLabel = string.Empty;
+
+        /// <summary>
+        /// The one explicit choice: build a TEST summary from the filled cells. Empty cells are then NOT zero:
+        /// they are left out, the summary is marked incomplete and a protocol is written next to it.
+        /// Off by default: an empty cell blocks the summary. Unknown or non-numeric values always block.
+        /// </summary>
+        public bool FilledCellsOnly;
     }
 
     /// <summary>One thing that blocks the summary: which file, what is wrong, what to do about it.</summary>
@@ -37,6 +44,7 @@ namespace Topr.Core
     {
         public bool Built;
         public string OutputPath = string.Empty;
+        public string ProtocolPath = string.Empty;
         public int FilesFound;
         public readonly List<QuickSource> Sources = new List<QuickSource>();
         public readonly List<QuickProblem> Problems = new List<QuickProblem>();
@@ -131,7 +139,7 @@ namespace Topr.Core
                           "уберите файл из папки отчётов");
                     continue;
                 }
-                CheckReport(slot, result);
+                CheckReport(slot, result, request.FilledCellsOnly);
             }
 
             // 5. Same content twice, or two different files for one explicit zone: never choose silently.
@@ -176,6 +184,7 @@ namespace Topr.Core
                 source.Label = zone >= 0 ? ZoneLabel(zone) : FileLabel(slot.FileName);
                 result.Sources.Add(source);
 
+                slot.Accepted = true;
                 AcceptedZone accepted = new AcceptedZone();
                 accepted.Zone = source.Label;
                 accepted.FilePath = slot.FilePath;
@@ -208,11 +217,30 @@ namespace Topr.Core
                 return Finish(result);
             }
 
+            // The protocol is written first: a filled-cells summary is never produced without the protocol
+            // that lists its gaps. Both files are new; nothing is overwritten.
             string stamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture);
-            string outPath = UniqueOutputPath(request.OutputFolder, "ТОПР_свод_" + SafeFileName(request.PeriodLabel) + "_" + stamp);
+            string baseName = "ТОПР_свод_" + SafeFileName(request.PeriodLabel) + "_" + stamp;
+            string outPath = UniqueOutputPath(request.OutputFolder, baseName);
+            string protocolPath = null;
+
+            // An incomplete summary always comes with its protocol, whatever the mode.
+            if (request.FilledCellsOnly || summary.Incomplete)
+            {
+                protocolPath = UniqueProtocolPath(request.OutputFolder, baseName);
+                string protocolError;
+                if (!CsvProtocol.Write(protocolPath, summary, set, out protocolError))
+                {
+                    Block(result, string.Empty, "не удалось записать протокол: " + protocolError,
+                          "выберите другую папку результатов и повторите; свод не создан");
+                    return Finish(result);
+                }
+            }
+
             ExportResult export = DocxExporter.ExportSummary(request.TemplatePath, summary, outPath, protectedPaths);
             if (!export.Ok)
             {
+                if (protocolPath != null) TryDelete(protocolPath);   // no protocol without its summary
                 Block(result, string.Empty, "не удалось записать свод: " + export.Error,
                       "выберите другую папку результатов и повторите");
                 return Finish(result);
@@ -220,7 +248,18 @@ namespace Topr.Core
 
             result.Built = true;
             result.OutputPath = outPath;
-            result.StatusLine = "Готово: " + zones.Count + " " + ReportWord(zones.Count) + ". Свод сохранён в папку результатов.";
+            result.ProtocolPath = protocolPath ?? string.Empty;
+            result.StatusLine = "Готово: " + zones.Count + " " + ReportWord(zones.Count) + ". ";
+            if (summary.Incomplete)
+            {
+                result.StatusLine += "Свод НЕПОЛНЫЙ: пустые ячейки не считались нулём (позиций с пустыми: " +
+                                     summary.EmptyPositions + "; без значений: " + summary.NoValuePositions +
+                                     "). Протокол: " + Path.GetFileName(protocolPath ?? string.Empty) + ".";
+            }
+            else
+            {
+                result.StatusLine += "Свод сохранён в папку результатов.";
+            }
             return result;
         }
 
@@ -346,7 +385,7 @@ namespace Topr.Core
 
         // ------------------------------------------------------------------ one report
 
-        private static void CheckReport(ZoneSlot slot, QuickRunResult result)
+        private static void CheckReport(ZoneSlot slot, QuickRunResult result, bool filledCellsOnly)
         {
             ZoneReading reading = slot.Reading;
             if (reading == null || !reading.Readable)
@@ -379,6 +418,9 @@ namespace Topr.Core
                 // Only a whole number, an explicit zero, or a position the form itself merges (n/a) is acceptable.
                 // Everything else blocks the summary: no silent partial totals.
                 if (cell.State == ValueState.Number || cell.State == ValueState.Zero || cell.State == ValueState.StructuralNa) continue;
+                // An empty cell is not zero. In the filled-cells mode it is left out (and marked in the summary);
+                // in the strict mode it blocks like any other gap.
+                if (cell.State == ValueState.Empty && filledCellsOnly) continue;
 
                 if (shown < MaxCellProblemsPerFile)
                 {
@@ -387,7 +429,7 @@ namespace Topr.Core
                     if (!string.IsNullOrEmpty(cell.Raw)) what += " («" + cell.Raw + "»)";
                     Block(result, slot.FileName, where + ": " + what,
                           cell.State == ValueState.Empty
-                              ? "впишите целое число (0, если значения нет)"
+                              ? "впишите целое число (0, если значения нет) или отметьте «Свести по заполненным ячейкам»"
                               : "исправьте на целое неотрицательное число (0 или больше)");
                     shown++;
                 }
@@ -455,6 +497,26 @@ namespace Topr.Core
         }
 
         // ------------------------------------------------------------------ helpers
+
+        /// <summary>A protocol path that does not exist yet, next to the summary: base_протокол.csv, then (2), ...</summary>
+        public static string UniqueProtocolPath(string folder, string baseName)
+        {
+            string candidate = Path.Combine(folder, baseName + "_протокол.csv");
+            int n = 2;
+            while (File.Exists(candidate))
+            {
+                candidate = Path.Combine(folder, baseName + "_протокол (" + n.ToString(CultureInfo.InvariantCulture) + ").csv");
+                n++;
+            }
+            return candidate;
+        }
+
+        private static void TryDelete(string path)
+        {
+            try { if (File.Exists(path)) File.Delete(path); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
 
         /// <summary>
         /// Warnings that mean a figure would be missing from the total or a report differs from the blank.

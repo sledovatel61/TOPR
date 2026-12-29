@@ -27,6 +27,7 @@ namespace Topr.App
         private readonly Button _btnOpenFolder;
         private readonly Button _btnRun;
         private readonly Button _btnOpenSummary;
+        private readonly CheckBox _chkFilled;
         private readonly ListView _list;
 
         private string _inputFolder = string.Empty;
@@ -105,8 +106,16 @@ namespace Topr.App
             _btnOpenSummary.FlatStyle = FlatStyle.System;
             _btnOpenSummary.Visible = false;
 
+            // The one explicit choice of the simple screen: a test summary from the filled cells only.
+            // Off by default: an empty cell blocks the summary until someone decides.
+            _chkFilled = new CheckBox();
+            _chkFilled.SetBounds(30, 530, 740, 22);
+            _chkFilled.Text = "Свести по заполненным ячейкам: пустые не считаются нулём; свод НЕПОЛНЫЙ, рядом протокол";
+            _chkFilled.Font = new Font("Segoe UI", 8.5F, FontStyle.Regular);
+            _chkFilled.Checked = false;
+
             _list = new ListView();
-            _list.SetBounds(30, 426, 740, 118);
+            _list.SetBounds(30, 426, 740, 100);
             _list.View = View.Details;
             _list.FullRowSelect = true;
             _list.GridLines = true;
@@ -133,6 +142,7 @@ namespace Topr.App
             Controls.Add(_btnRun);
             Controls.Add(_lblStatus);
             Controls.Add(_btnOpenSummary);
+            Controls.Add(_chkFilled);
             Controls.Add(_list);
             Controls.Add(_lblTemplate);
             Controls.Add(_linkTemplate);
@@ -297,6 +307,7 @@ namespace Topr.App
                 request.InputFolder = _inputFolder;
                 request.OutputFolder = _outputFolder;
                 request.PeriodLabel = CurrentPeriod();
+                request.FilledCellsOnly = _chkFilled.Checked;
 
                 ShowResult(QuickRun.Run(request));
             }
@@ -335,6 +346,7 @@ namespace Topr.App
                     AddRow(result.Sources[i].FileName, "включён как «" + result.Sources[i].Label + "»", string.Empty);
                 }
                 AddRow("свод", result.OutputPath, string.Empty);
+                if (!string.IsNullOrEmpty(result.ProtocolPath)) AddRow("протокол", result.ProtocolPath, string.Empty);
                 _lastOutput = result.OutputPath;
                 _btnOpenSummary.Visible = true;
             }
