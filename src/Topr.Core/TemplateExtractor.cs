@@ -153,7 +153,9 @@ namespace Topr.Core
 
             grid.PropagateVerticalMerges();
 
-            table.HeaderRowCount = GridShape.DetectHeaderRows(grid);
+            table.HeaderRowCount = role == TableRole.Themes
+                ? GridShape.DetectThemesHeaderRows(grid)
+                : GridShape.DetectHeaderRows(grid);
             table.DataStart = GridShape.DetectDataStart(grid, table.HeaderRowCount);
 
             List<ColumnModel> columns = GridShape.Columns(grid, table.HeaderRowCount, table.DataStart);

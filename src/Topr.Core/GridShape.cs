@@ -69,6 +69,49 @@ namespace Topr.Core
             return count;
         }
 
+        /// <summary>
+        /// Header rows of section 3.2. The generic DetectHeaderRows is made for numeric tables: it reads a row of
+        /// several «+» as a second heading, and it needs three category columns to see a heading at all. Section 3.2
+        /// has its own rule: the header is the row with the title heading («Название темы») and, at most, one row
+        /// directly below it that has no title and no «+» but carries text in the category columns.
+        /// Requires PropagateVerticalMerges to have run on the grid.
+        /// </summary>
+        public static int DetectThemesHeaderRows(GridTable grid)
+        {
+            int titleRow = -1;
+            for (int r = 0; r < Math.Min(2, grid.Rows.Count); r++)
+            {
+                GridRow row = grid.Rows[r];
+                if (row.Cells.Count > 0 && TextNorm.Key(row.Cells[0].Text).StartsWith("НАЗВАНИЕТЕМ", StringComparison.Ordinal))
+                {
+                    titleRow = r;
+                    break;
+                }
+            }
+            if (titleRow < 0) return 0;
+
+            int count = titleRow + 1;
+            if (count < 2 && count < grid.Rows.Count && IsThemesSubheading(grid.Rows[count])) count++;
+            return count;
+        }
+
+        private static bool IsThemesSubheading(GridRow row)
+        {
+            GridCell title = row.CellAt(0);
+            bool titleEmpty = title == null || title.Merge == VMergeKind.Continue || TextNorm.Clean(title.Text).Length == 0;
+            if (!titleEmpty) return false;
+
+            bool hasText = false;
+            for (int c = 0; c < row.Cells.Count; c++)
+            {
+                if (row.Cells[c].ColumnStart == 0) continue;
+                string value = TextNorm.Clean(row.Cells[c].Text);
+                if (FlagMark.IsPlus(value)) return false;
+                if (value.Length > 0) hasText = true;
+            }
+            return hasText;
+        }
+
         public static int DetectDataStart(GridTable grid, int headerRows)
         {
             if (headerRows > 0 && grid.Rows.Count > 0 && grid.Rows[0].Cells.Count >= 2)

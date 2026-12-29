@@ -1037,6 +1037,7 @@ namespace Topr.Tests
             string folder = Folder("themes");
             string templatePath = MakeTemplate(folder);
             TemplateModel model = TemplateExtractor.Extract(templatePath);
+            Check.Equal(1, model.ThemesTable.HeaderRowCount, "раздел 3.2 бланка: одна строка заголовка");
 
             string report = MakeReport(folder, "zone.docx", SyntheticForm.Constant("1"));
             ZoneReading reading = ReportReader.Read(report, model, null);

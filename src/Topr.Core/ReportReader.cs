@@ -406,7 +406,7 @@ namespace Topr.Core
 
             GridTable grid = grids[candidates[0]];
             grid.PropagateVerticalMerges();
-            int hr = GridShape.DetectHeaderRows(grid);
+            int hr = GridShape.DetectThemesHeaderRows(grid);
             if (hr == 0)
             {
                 zone.Issues.Add(Severity.Error, "themes-no-header",
