@@ -91,6 +91,8 @@ namespace Topr.Tests
             Run("24. Лишнее число в подписи и строка-итог: диагноз без подстановки", TestLabelDiagnostics);
             Run("25. Свод по заполненным ячейкам: пустые не нули, НЕПОЛНЫЙ, протокол; неизвестное блокирует", TestFilledCellsOnly);
             Run("26. Итог без подписи и «0» в подписи: сопоставление по блоку, графам и детям; прочее блокирует", TestTotalAliases);
+            Run("27. Секционная полоса с хвостовым числом за сеткой: не неузнанная строка, число изолировано с сырым текстом", TestSectionBandTrailer);
+            Run("28. Пропавшая строка бланка: сводка называет строку по подписи, структура не скрыта", TestStructureDiagnostics);
 
             Console.WriteLine();
             Console.WriteLine("Пройдено проверок: " + Check.Passed + ", ошибок: " + Check.Failures.Count);
@@ -1328,6 +1330,92 @@ namespace Topr.Tests
             QuickRunResult badRes = QuickRun.Run(bad);
             Check.False(badRes.Built, "нечисловое значение блокирует и в режиме заполненных");
             Check.Contains(ProblemsText(badRes), "abc", "значение названо в списке");
+        }
+
+        // ---------------------------------------------------------------- 27
+        private static void TestSectionBandTrailer()
+        {
+            string folder = Folder("band-trailer");
+            string template = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(template);
+
+            // The first section band of the blank (one cell spanning the whole grid, below the header row).
+            List<TableSpec> tables = SyntheticForm.Build();
+            int bandTable = -1;
+            int bandRow = -1;
+            for (int t = 0; t < tables.Count && bandTable < 0; t++)
+            {
+                for (int r = 1; r < tables[t].Rows.Count; r++)
+                {
+                    RowSpec candidate = tables[t].Rows[r];
+                    if (candidate.Cells.Count == 1 && candidate.Cells[0].Span == tables[t].Columns)
+                    {
+                        bandTable = t;
+                        bandRow = r;
+                        break;
+                    }
+                }
+            }
+            Check.True(bandTable >= 0, "в синтетическом бланке есть секционная полоса");
+
+            // The report: the same band, and a number after it beyond the grid (the physical row has one more cell).
+            tables[bandTable].Rows[bandRow].Cells.Add(SyntheticDocx.C("1/3"));
+            string report = Path.Combine(folder, "band-report.docx");
+            SyntheticDocx.Save(report, "Синтетический бланк", tables, SyntheticForm.Constant("2"));
+
+            ZoneReading reading = ReportReader.Read(report, model, null);
+            Check.Equal(0, reading.UnmatchedRows.Count, "секционная полоса с хвостовой ячейкой не становится неузнанной строкой");
+
+            bool isolated = false;
+            for (int i = 0; i < reading.Orphans.Count; i++)
+            {
+                if (reading.Orphans[i].Raw == "1/3") isolated = true;
+            }
+            Check.True(isolated, "хвостовое число записано как изолированное значение с сырым текстом");
+        }
+
+        // ---------------------------------------------------------------- 28
+        private static void TestStructureDiagnostics()
+        {
+            string folder = Folder("struct-diag");
+            string template = MakeTemplate(folder);
+
+            // A label row (no merge, not a band) of the blank: the report will not have it.
+            List<TableSpec> tables = SyntheticForm.Build();
+            int table = -1;
+            int row = -1;
+            for (int t = 0; t < tables.Count && table < 0; t++)
+            {
+                for (int r = 2; r < tables[t].Rows.Count; r++)
+                {
+                    RowSpec candidate = tables[t].Rows[r];
+                    if (candidate.Cells.Count < 2) continue;
+                    CellSpec label = candidate.Cells[0];
+                    if (label.IsValue || label.Merge != null || label.Span != 1 || label.Text.Length == 0) continue;
+                    table = t;
+                    row = r;
+                    break;
+                }
+            }
+            Check.True(table >= 0, "в синтетическом бланке есть строка с подписью");
+            string removedLabel = tables[table].Rows[row].Cells[0].Text;
+
+            List<TableSpec> report = SyntheticForm.Build();
+            report[table].Rows.RemoveAt(row);
+            string inDir = Folder("struct-in");
+            SyntheticDocx.Save(Path.Combine(inDir, "Зона 1.docx"), "Синтетический бланк", report, SyntheticForm.Constant("2"));
+
+            QuickRunRequest request = new QuickRunRequest();
+            request.TemplatePath = template;
+            request.InputFolder = inDir;
+            request.OutputFolder = Path.Combine(_root, "struct-out");
+            request.PeriodLabel = "p";
+            QuickRunResult result = QuickRun.Run(request);
+
+            Check.False(result.Built, "отчёт без строки бланка не сводится");
+            string problems = ProblemsText(result);
+            Check.Contains(problems, "структура отличается от бланка", "структура названа");
+            Check.Contains(problems, removedLabel, "пропущенная строка названа в журнале по подписи");
         }
 
         // ---------------------------------------------------------------- 26

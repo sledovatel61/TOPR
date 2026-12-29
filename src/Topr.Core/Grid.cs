@@ -38,6 +38,23 @@ namespace Topr.Core
         public readonly List<GridCell> Cells = new List<GridCell>();
         public bool IsBandRow;
 
+        /// <summary>
+        /// A section band spans the whole grid from its first position. Cells after it that lie beyond the grid
+        /// (trailing cells of the same physical row) do not make it a label row: they are read separately as
+        /// trailers of the band, never assigned to a graph.
+        /// </summary>
+        internal static bool IsSectionBand(GridRow row, int gridColumns)
+        {
+            if (row.Cells.Count == 0) return false;
+            GridCell first = row.Cells[0];
+            if (first.ColumnStart != 0 || first.ColumnSpan < gridColumns) return false;
+            for (int c = 1; c < row.Cells.Count; c++)
+            {
+                if (row.Cells[c].ColumnStart < gridColumns) return false;
+            }
+            return true;
+        }
+
         public GridCell CellAt(int column)
         {
             for (int i = 0; i < Cells.Count; i++)
@@ -125,9 +142,7 @@ namespace Topr.Core
                 }
 
                 if (table.GridColumns == 0) table.GridColumns = Math.Max(column, 1);
-                row.IsBandRow = row.Cells.Count == 1 &&
-                                row.Cells[0].ColumnStart == 0 &&
-                                row.Cells[0].ColumnSpan >= table.GridColumns;
+                row.IsBandRow = GridRow.IsSectionBand(row, table.GridColumns);
 
                 table.Rows.Add(row);
                 rowIndex++;

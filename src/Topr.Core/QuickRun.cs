@@ -451,7 +451,7 @@ namespace Topr.Core
                 Block(result, slot.FileName,
                       "число вне граф бланка: строка «" + item.RowDisplay + "», значение «" + item.Raw +
                       "» (графа не определена; значение не присвоено ни одной графе)",
-                      "если поле лишнее, исключите именно его: --exclude-isolated \"" + item.Signature +
+                      "если поле лишнее, исключите именно его: --exclude-field \"" + item.Signature +
                       "\" (свод станет НЕПОЛНЫМ); иначе исправьте отчёт");
                 isolatedShown++;
             }
@@ -461,11 +461,13 @@ namespace Topr.Core
                       "исправьте отчёт по списку выше");
             }
 
-            if (!reading.StructureComplete)
+            // The structure is listed item by item; nothing hides behind the one generic line.
+            bool structureOk = reading.StructureComplete;
+            if (!structureOk)
             {
                 Block(result, slot.FileName, "структура отличается от бланка: " + StructureDetails(reading),
                       "сохраните отчёт по актуальному бланку TOPR-template-zero.docx, не меняя строки и колонки");
-                return;
+                AddStructureProblems(slot, result, reading);
             }
 
             int shown = 0;
@@ -473,6 +475,8 @@ namespace Topr.Core
             for (int i = 0; i < reading.Cells.Count; i++)
             {
                 CellReading cell = reading.Cells[i];
+                // Structural states were already listed item by item above, with their diagnosis.
+                if (!structureOk && IsStructuralState(cell.State)) continue;
                 // Only a whole number, an explicit zero, or a position the form itself merges (n/a) is acceptable.
                 // Everything else blocks the summary: no silent partial totals.
                 if (cell.State == ValueState.Number || cell.State == ValueState.Zero || cell.State == ValueState.StructuralNa) continue;
@@ -560,6 +564,73 @@ namespace Topr.Core
                 case FormatKind.Empty: return "замените файл отчётом";
                 case FormatKind.Docx: return "откройте в Word и сохраните заново как .docx; если не открывается, пришлите отчёт заново";
                 default: return "проверьте, что файл открывается в Word, и сохраните его как .docx";
+            }
+        }
+
+        private static bool IsStructuralState(ValueState state)
+        {
+            return state == ValueState.MissingCell || state == ValueState.MergeMismatch ||
+                   state == ValueState.MissingColumn || state == ValueState.MissingRow || state == ValueState.Unmapped;
+        }
+
+        /// <summary>
+        /// Every structural problem of an incomplete report, one line each (capped per kind): unmatched rows with their
+        /// physical row and cells, missing and extra columns, and each position with its state, raw value and diagnosis.
+        /// </summary>
+        private static void AddStructureProblems(ZoneSlot slot, QuickRunResult result, ZoneReading reading)
+        {
+            string file = slot.FileName;
+            BlockList(result, file, reading.UnmatchedDetails,
+                      "проверьте подпись строки по бланку; значения в ней не читаются");
+
+            List<string> missing = new List<string>();
+            for (int i = 0; i < reading.MissingColumns.Count; i++)
+            {
+                missing.Add("в отчёте нет колонки «" + reading.MissingColumns[i] + "»");
+            }
+            BlockList(result, file, missing, "сохраните отчёт по актуальному бланку; колонки не переименовывайте");
+
+            List<string> extra = new List<string>();
+            for (int i = 0; i < reading.ExtraColumns.Count; i++)
+            {
+                extra.Add("лишняя колонка «" + reading.ExtraColumns[i] + "» (в бланке её нет)");
+            }
+            BlockList(result, file, extra, "удалите лишнюю колонку или сохраните отчёт по актуальному бланку");
+
+            List<string> rows = new List<string>();
+            HashSet<string> seenRows = new HashSet<string>();
+            List<string> cells = new List<string>();
+            for (int i = 0; i < reading.Cells.Count; i++)
+            {
+                CellReading cell = reading.Cells[i];
+                if (cell.State == ValueState.MissingRow)
+                {
+                    if (!seenRows.Add(cell.RowKey)) continue;
+                    rows.Add("строка «" + cell.RowDisplay + "» отсутствует в отчёте" +
+                             (cell.Note.Length > 0 ? ": " + cell.Note : string.Empty));
+                    continue;
+                }
+                if (!IsStructuralState(cell.State)) continue;
+
+                string text = "ячейка «" + cell.RowDisplay + "» / «" + cell.ColumnDisplay + "»: " +
+                              CellReading.StateToText(cell.State);
+                if (!string.IsNullOrEmpty(cell.Raw)) text += " («" + cell.Raw + "»)";
+                if (!string.IsNullOrEmpty(cell.Note)) text += " — " + cell.Note;
+                cells.Add(text);
+            }
+            BlockList(result, file, rows, "сохраните отчёт по актуальному бланку: строка должна быть на месте");
+            BlockList(result, file, cells, "исправьте отчёт так, чтобы ячейка совпадала с объединением бланка");
+        }
+
+        private static void BlockList(QuickRunResult result, string fileName, List<string> items, string action)
+        {
+            for (int i = 0; i < items.Count && i < MaxCellProblemsPerFile; i++)
+            {
+                Block(result, fileName, items[i], action);
+            }
+            if (items.Count > MaxCellProblemsPerFile)
+            {
+                Block(result, fileName, "ещё строк: " + (items.Count - MaxCellProblemsPerFile).ToString(CultureInfo.InvariantCulture), action);
             }
         }
 

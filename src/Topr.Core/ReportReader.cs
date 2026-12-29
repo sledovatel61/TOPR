@@ -96,6 +96,9 @@ namespace Topr.Core
         public readonly List<CellReading> Cells = new List<CellReading>();
         public readonly IssueList Issues = new IssueList();
         public readonly Dictionary<string, string> UnmatchedRows = new Dictionary<string, string>();
+
+        /// <summary>One line per unmatched row: its physical row, the header/data choice and its physical cells.</summary>
+        public readonly List<string> UnmatchedDetails = new List<string>();
         public readonly List<string> ExtraColumns = new List<string>();
         public readonly List<string> MissingColumns = new List<string>();
         public readonly List<ThemeRowReading> Themes = new List<ThemeRowReading>();
@@ -399,7 +402,8 @@ namespace Topr.Core
             int hrIgnored;
             int dsIgnored;
             bool exact;
-            ResolveColumns(grid, canon, out cols, out hrIgnored, out dsIgnored, out exact);
+            bool byTemplateIgnored;
+            ResolveColumns(grid, canon, out cols, out hrIgnored, out dsIgnored, out exact, out byTemplateIgnored);
 
             int hit = 0;
             for (int c = 0; c < cols.Count; c++)
@@ -416,7 +420,7 @@ namespace Topr.Core
         }
 
         private static void ResolveColumns(GridTable grid, TableModel canon, out List<ColumnModel> columns,
-                                           out int headerRows, out int dataStart, out bool exact)
+                                           out int headerRows, out int dataStart, out bool exact, out bool byTemplate)
         {
             headerRows = GridShape.DetectHeaderRows(grid);
             dataStart = GridShape.DetectDataStart(grid, headerRows);
@@ -429,10 +433,12 @@ namespace Topr.Core
                 columns = hinted;
                 headerRows = canon.HeaderRowCount;
                 dataStart = canon.DataStart;
+                byTemplate = true;
             }
             else
             {
                 columns = own;
+                byTemplate = false;
             }
             exact = SetsEqual(columns, canon);
         }
@@ -464,7 +470,8 @@ namespace Topr.Core
             int hr;
             int ds;
             bool exact;
-            ResolveColumns(grid, canon, out cols, out hr, out ds, out exact);
+            bool byTemplate;
+            ResolveColumns(grid, canon, out cols, out hr, out ds, out exact, out byTemplate);
 
             bool columnsCovered = exact;
             if (!exact)
@@ -522,6 +529,7 @@ namespace Topr.Core
             }
 
             List<RowShape> shapes = GridShape.Rows(grid, hr, ds, false);
+            AddBandTrailers(grid, hr, canon.TableKey, zone);
             Dictionary<string, string> totalAliases = ResolveTotalAliases(canon, shapes, columnsCovered, zone);
             Dictionary<string, RowShape> byKey = new Dictionary<string, RowShape>();
             for (int i = 0; i < shapes.Count; i++)
@@ -553,6 +561,7 @@ namespace Topr.Core
 
                 if (canonRow == null)
                 {
+                    int unmatchedBefore = zone.UnmatchedRows.Count;
                     if (!zone.UnmatchedRows.ContainsKey(shape.Key) && (shape.HasLabel || HasAnyText(shape)))
                     {
                         if (shape.HasLabel)
@@ -568,6 +577,7 @@ namespace Topr.Core
                                 "и не может быть прочитана однозначно", zone.FileName);
                         }
                     }
+                    if (zone.UnmatchedRows.Count > unmatchedBefore) zone.UnmatchedDetails.Add(UnmatchedDetail(shape, hr, ds, byTemplate));
                     AddUnmatchedOrphans(canon, shape, cols, zone);
                     continue;
                 }
@@ -937,7 +947,6 @@ namespace Topr.Core
             // Physical cells that the segment rule proves to be one-to-one with the blank's graphs.
             Dictionary<CellModel, GridCell> segmentPairs = new Dictionary<CellModel, GridCell>();
             HashSet<GridCell> claimed = new HashSet<GridCell>();
-            int firstNew = zone.Cells.Count;
             MapBySegments(canon, canonRow, shape, cols, byKeySet, reportKeys, canonKeys, segmentPairs, claimed, zone);
 
             for (int i = 0; i < canonRow.Cells.Count; i++)
@@ -992,9 +1001,12 @@ namespace Topr.Core
                 }
 
                 bool allColumnsPresent = missingCols.Count == 0;
-                AddMissingCell(zone, canon, canonRow, canonCell,
-                    allColumnsPresent ? ValueState.MergeMismatch : ValueState.MissingCell,
-                    allColumnsPresent ? "объединение в отчёте не совпадает с шаблоном" : "ячейки нет в отчёте");
+                if (allColumnsPresent)
+                {
+                    zone.Cells.Add(MergeDiagnosis(canon, canonRow, canonCell, shape, cols));
+                    continue;
+                }
+                AddMissingCell(zone, canon, canonRow, canonCell, ValueState.MissingCell, "ячейки нет в отчёте");
             }
 
             for (int i = 0; i < reportKeys.Count; i++)
@@ -1023,7 +1035,6 @@ namespace Topr.Core
                 if (reading.Raw.Length > 0) zone.Cells.Add(reading);
             }
 
-            ExplainMergeMismatches(canonRow, shape, zone, firstNew);
         }
 
         private static bool AllClaimed(List<GridCell> cells, HashSet<GridCell> claimed)
@@ -1186,33 +1197,133 @@ namespace Topr.Core
                 " граф сегмента совпадают по границам; сопоставлено по порядку заголовков", zone.FileName);
         }
 
-        /// <summary>Physical listing of a row, so a blocked merge can be checked by hand (grid positions and raw text).</summary>
-        private static void ExplainMergeMismatches(RowModel canonRow, RowShape shape, ZoneReading zone, int from)
+        /// <summary>Physical cells as «гр. N-M «текст»»: grid positions and raw text, for a hand check.</summary>
+        private static string ListCells(List<GridCell> cells)
         {
-            string listing = null;
-            for (int i = from; i < zone.Cells.Count; i++)
-            {
-                CellReading r = zone.Cells[i];
-                if (r.State != ValueState.MergeMismatch || r.RowKey != canonRow.Key) continue;
-                if (listing == null) listing = PhysicalListing(shape);
-                r.Note = r.Note + ". Физические ячейки строки: " + listing;
-            }
-        }
-
-        private static string PhysicalListing(RowShape shape)
-        {
+            if (cells.Count == 0) return "физических ячеек нет";
             List<string> parts = new List<string>();
-            for (int i = 0; i < shape.DataCells.Count; i++)
+            for (int i = 0; i < cells.Count; i++)
             {
-                GridCell cell = shape.DataCells[i];
+                GridCell cell = cells[i];
                 string text = TextNorm.Clean(cell.Text);
                 if (text.Length > 24) text = text.Substring(0, 24) + "...";
-                string span = cell.ColumnSpan > 1
-                    ? (cell.ColumnStart + 1).ToString(CultureInfo.InvariantCulture) + "-" + (cell.ColumnEnd + 1).ToString(CultureInfo.InvariantCulture)
-                    : (cell.ColumnStart + 1).ToString(CultureInfo.InvariantCulture);
+                string span = (cell.ColumnStart + 1).ToString(CultureInfo.InvariantCulture);
+                if (cell.ColumnSpan > 1) span += "-" + (cell.ColumnEnd + 1).ToString(CultureInfo.InvariantCulture);
                 parts.Add("гр. " + span + " «" + text + "»");
             }
             return string.Join("; ", parts.ToArray());
+        }
+
+        /// <summary>
+        /// Full diagnosis of a blank position that the report does not match: the blank's headings, the grid interval
+        /// they occupy in the report, the physical cells over that interval with their raw text, whether the outer
+        /// boundaries and the counts agree. Nothing is assigned: the position stays blocked.
+        /// </summary>
+        private static CellReading MergeDiagnosis(TableModel canon, RowModel canonRow, CellModel canonCell,
+                                                  RowShape shape, List<ColumnModel> cols)
+        {
+            CellReading reading = MakeReading(canon, canonRow, canonCell, null, ValueState.MergeMismatch);
+
+            List<string> heads = new List<string>();
+            int start = int.MaxValue;
+            int end = int.MinValue;
+            bool resolved = true;
+            for (int c = 0; c < canonCell.Columns.Count; c++)
+            {
+                heads.Add(canonCell.Columns[c].Display);
+                ColumnModel rc = FindReportColumn(cols, canonCell.Columns[c].Key);
+                if (rc == null)
+                {
+                    resolved = false;
+                    continue;
+                }
+                if (rc.GridStart < start) start = rc.GridStart;
+                if (rc.GridEnd > end) end = rc.GridEnd;
+            }
+
+            List<GridCell> phys = new List<GridCell>();
+            string interval = "графы не найдены в отчёте";
+            if (resolved)
+            {
+                interval = "гр. " + (start + 1).ToString(CultureInfo.InvariantCulture) +
+                           (end > start ? "-" + (end + 1).ToString(CultureInfo.InvariantCulture) : string.Empty);
+                for (int d = 0; d < shape.DataCells.Count; d++)
+                {
+                    GridCell dc = shape.DataCells[d];
+                    if (dc.ColumnEnd < start || dc.ColumnStart > end) continue;
+                    phys.Add(dc);
+                }
+            }
+
+            string verdict = "физических ячеек в этом интервале нет";
+            if (phys.Count > 0)
+            {
+                bool left = phys[0].ColumnStart == start;
+                bool right = phys[phys.Count - 1].ColumnEnd == end;
+                verdict = "левая граница " + (left ? "совпадает" : "не совпадает") +
+                          ", правая " + (right ? "совпадает" : "не совпадает") +
+                          ", ячеек бланка " + canonCell.Columns.Count.ToString(CultureInfo.InvariantCulture) +
+                          ", физических " + phys.Count.ToString(CultureInfo.InvariantCulture);
+                if (left && right && phys.Count == canonCell.Columns.Count)
+                {
+                    verdict += "; границы и число совпадают, но сегментное правило не доказано: проверьте порядок подписей";
+                }
+            }
+
+            List<string> raws = new List<string>();
+            for (int i = 0; i < phys.Count; i++)
+            {
+                string raw = TextNorm.Clean(phys[i].Text);
+                if (raw.Length > 0) raws.Add(raw);
+            }
+            reading.Raw = string.Join(" | ", raws.ToArray());
+            reading.Note = "бланк: «" + string.Join(" + ", heads.ToArray()) + "» (" + interval + "); " + verdict +
+                           "; физические ячейки: " + ListCells(phys);
+            return reading;
+        }
+
+        /// <summary>The text of one unmatched row: physical row, header/data choice, and its physical cells.</summary>
+        private static string UnmatchedDetail(RowShape shape, int headerRows, int dataStart, bool byTemplate)
+        {
+            string label = shape.HasLabel ? "строка «" + shape.DisplayPath + "»" : "строка без подписи";
+            return label + " (физическая строка " + (shape.GridRow.Index + 1).ToString(CultureInfo.InvariantCulture) +
+                   ") не сопоставлена с бланком; шапка " + headerRows.ToString(CultureInfo.InvariantCulture) +
+                   " стр., данные с гр. " + (dataStart + 1).ToString(CultureInfo.InvariantCulture) +
+                   (byTemplate ? " (по бланку)" : " (по отчёту)") + "; ячейки: " + ListCells(shape.DataCells);
+        }
+
+        /// <summary>
+        /// Cells of a section band that lie beyond the grid. A number there is isolated (row and raw text recorded,
+        /// never assigned to a graph); other text there blocks with its exact raw value.
+        /// </summary>
+        private static void AddBandTrailers(GridTable grid, int headerRows, string tableKey, ZoneReading zone)
+        {
+            for (int r = headerRows; r < grid.Rows.Count; r++)
+            {
+                GridRow row = grid.Rows[r];
+                if (!row.IsBandRow || row.Cells.Count < 2) continue;
+
+                string band = TextNorm.Clean(row.Cells[0].Text);
+                string display = "секционная строка «" + band + "» (физическая строка " +
+                                 (row.Index + 1).ToString(CultureInfo.InvariantCulture) + ")";
+                string rowKey = "band#r" + (row.Index + 1).ToString(CultureInfo.InvariantCulture);
+                for (int c = 1; c < row.Cells.Count; c++)
+                {
+                    GridCell cell = row.Cells[c];
+                    string raw = TextNorm.Clean(cell.Text);
+                    if (raw.Length == 0) continue;
+                    if (IsValueText(raw))
+                    {
+                        AddIsolatedRaw(tableKey, rowKey, display, cell, raw, zone);
+                    }
+                    else
+                    {
+                        zone.Issues.Add(Severity.Error, "band-trailer-text",
+                            tableKey + ": " + display + ": текст за пределами сетки «" + raw + "» — его графа не определена",
+                            zone.FileName);
+                    }
+                }
+            }
         }
 
         /// <summary>
@@ -1237,11 +1348,10 @@ namespace Topr.Core
             for (int i = 0; i < filled.Count; i++) raws.Add(TextNorm.Clean(filled[i].Text));
             reading.Raw = string.Join(" | ", raws.ToArray());
             reading.Note = "в одной графе несколько ячеек со значениями (" + filled.Count.ToString(CultureInfo.InvariantCulture) +
-                           "): блок, выбор не делается";
+                           "): блок, выбор не делается; физические ячейки: " + ListCells(cells);
             return reading;
         }
 
-        /// <summary>Grid range of a report column (GridStart..GridEnd) overlaps the physical cell.</summary>
         /// <summary>A value is any text with a digit in it. Plain label text in a label area is not a value.</summary>
         private static bool IsValueText(string raw)
         {
