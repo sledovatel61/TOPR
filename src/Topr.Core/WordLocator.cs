@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
@@ -22,9 +23,10 @@ namespace Topr.Core
     /// • The file is opened READ-ONLY, not added to the recent list, and never saved or changed by this code.
     ///   Word stays open with the place selected, so the operator can read it.
     /// • Macros are disabled (AutomationSecurity = ForceDisable). Word is reached late-bound: no Office reference.
-    /// • The table is counted as Word counts top-level tables (NestingLevel = 1, document order), the row and the cell
-    ///   are taken by their physical index. The page is given ONLY when the row label and the cell text Word shows
-    ///   match what the reader saw. Otherwise nothing is guessed: the message says where to look by hand.
+    /// • The table is counted as Word counts top-level tables (NestingLevel = 1, document order). The row is read from
+    ///   the table's cells that start in it (Rows.Item is not used: it fails on vertically merged tables). The cell is
+    ///   the ONLY one in that row whose text equals the reader's raw text. The page is given ONLY when the row label and
+    ///   the cell text Word shows match what the reader saw. Otherwise nothing is guessed: the message says where to look.
     /// • Without Word, or when anything fails, the result says so and no page is given.
     /// </summary>
     public static class WordLocator
@@ -93,48 +95,58 @@ namespace Topr.Core
                     return result;
                 }
 
+                // Word refuses single rows (Rows.Item) of a table with vertically merged cells, so the cells are read from
+                // the table's own cell collection, keeping only the cells that start in the wanted row, in document order.
+                // The Word column index and the w:tc position are NOT assumed to match: the cell is confirmed by its text.
                 object region = target;
                 if (where.Row > 0)
                 {
-                    object rows = Get(target, "Rows");
-                    int rowCount = ToInt(Get(rows, "Count"));
-                    if (where.Row > rowCount)
+                    List<object> rowCells = CellsOfRow(target, where.Row);
+                    if (rowCells.Count == 0)
                     {
-                        result.Message = "в таблице " + where.Table.ToString(CultureInfo.InvariantCulture) + " Word видит строк: " +
-                                         rowCount.ToString(CultureInfo.InvariantCulture) + ", строки " +
-                                         where.Row.ToString(CultureInfo.InvariantCulture) + " нет. Страницу не определяю.";
+                        result.Message = "в таблице " + where.Table.ToString(CultureInfo.InvariantCulture) + " Word не находит строки " +
+                                         where.Row.ToString(CultureInfo.InvariantCulture) + " (ячеек, начинающихся в ней, нет). " +
+                                         "Страницу не определяю. Найдите вручную: " + where.Describe() + ".";
                         return result;
                     }
 
-                    object row = Get(rows, "Item", where.Row);
-                    if (where.RowLabel.Length > 0 && Norm(TextOf(row)).IndexOf(Norm(where.RowLabel), StringComparison.Ordinal) < 0)
+                    StringBuilder rowText = new StringBuilder();
+                    for (int i = 0; i < rowCells.Count; i++) rowText.Append(Norm(TextOf(rowCells[i])));
+                    if (where.RowLabel.Length > 0 && rowText.ToString().IndexOf(Norm(where.RowLabel), StringComparison.Ordinal) < 0)
                     {
                         result.Message = "подпись строки в Word не совпала с отчётом, страницу не определяю. " +
                                          "Ищите по тексту (Ctrl+F): «" + where.RowLabel + "».";
                         return result;
                     }
-                    region = row;
 
+                    region = rowCells[0];
                     if (where.Cell > 0)
                     {
-                        object cells = Get(row, "Cells");
-                        int cellCount = ToInt(Get(cells, "Count"));
-                        if (where.Cell > cellCount)
+                        string want = Norm(where.Raw);
+                        if (want.Length == 0)
                         {
-                            result.Message = "в строке " + where.Row.ToString(CultureInfo.InvariantCulture) + " Word видит ячеек: " +
-                                             cellCount.ToString(CultureInfo.InvariantCulture) + ", ячейки " +
-                                             where.Cell.ToString(CultureInfo.InvariantCulture) + " нет. Страницу не определяю.";
+                            result.Message = "ячейка без цифр или пустая, по её тексту страницу не определяю. " +
+                                             "Ищите строку по подписи (Ctrl+F): «" + where.RowLabel + "».";
                             return result;
                         }
 
-                        object cell = Get(cells, "Item", where.Cell);
-                        if (where.Raw.Length > 0 && Norm(TextOf(cell)).IndexOf(Norm(where.Raw), StringComparison.Ordinal) < 0)
+                        object found = null;
+                        int hits = 0;
+                        for (int i = 0; i < rowCells.Count; i++)
                         {
-                            result.Message = "текст ячейки в Word не совпал с отчётом, страницу не определяю. " +
-                                             "Ищите по тексту (Ctrl+F): «" + where.Raw + "».";
+                            if (Norm(TextOf(rowCells[i])) != want) continue;
+                            found = rowCells[i];
+                            hits++;
+                        }
+                        if (hits != 1)
+                        {
+                            result.Message = (hits == 0
+                                ? "текст ячейки «" + where.Raw + "» в строке Word не найден"
+                                : "текст ячейки «" + where.Raw + "» в строке Word встречается " + hits.ToString(CultureInfo.InvariantCulture) + " раз") +
+                                ", страницу не определяю. Ищите по подписи строки (Ctrl+F): «" + where.RowLabel + "».";
                             return result;
                         }
-                        region = cell;
+                        region = found;
                     }
                 }
 
@@ -170,6 +182,24 @@ namespace Topr.Core
                 ReleaseCom(docs);
                 ReleaseCom(app);
             }
+        }
+
+        /// <summary>
+        /// The cells of the table that start in the given physical row, in document order. Nested tables are skipped.
+        /// Works where Rows.Item does not (vertically merged cells).
+        /// </summary>
+        private static List<object> CellsOfRow(object table, int row)
+        {
+            List<object> list = new List<object>();
+            object cells = Get(Get(table, "Range"), "Cells");
+            int count = ToInt(Get(cells, "Count"));
+            for (int i = 1; i <= count; i++)
+            {
+                object cell = Get(cells, "Item", i);
+                if (ToInt(Get(cell, "NestingLevel")) != 1) continue;
+                if (ToInt(Get(cell, "RowIndex")) == row) list.Add(cell);
+            }
+            return list;
         }
 
         private static string TextOf(object item)
