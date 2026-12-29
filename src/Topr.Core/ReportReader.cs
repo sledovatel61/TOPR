@@ -112,6 +112,7 @@ namespace Topr.Core
 
         /// <summary>Numbers that belong to no graph of the blank. Never assigned to a column; blocks unless confirmed.</summary>
         public readonly List<IsolatedCell> Orphans = new List<IsolatedCell>();
+        public readonly List<IgnoredTrailer> IgnoredTrailers = new List<IgnoredTrailer>();
 
         public int CountOf(ValueState state)
         {
@@ -173,6 +174,19 @@ namespace Topr.Core
     /// structure, an ambiguous permutation or a gap becomes an explicit isolated state.
     /// </summary>
     /// <summary>A number in a data row that covers no graph of the blank. Shown exactly as it stands.</summary>
+    /// <summary>
+    /// A number beyond the signed grid of a full-width section band: a markup defect outside the table. It is listed
+    /// with its raw text and never assigned to a graph, never counted and never blocking.
+    /// </summary>
+    public sealed class IgnoredTrailer
+    {
+        public string FileName = string.Empty;
+        public string TableKey = string.Empty;
+        public string RowDisplay = string.Empty;
+        public int Column;
+        public string Raw = string.Empty;
+    }
+
     public sealed class IsolatedCell
     {
         public string FileName = string.Empty;
@@ -1465,7 +1479,15 @@ namespace Topr.Core
                     if (raw.Length == 0) continue;
                     if (IsValueText(raw))
                     {
-                        AddIsolatedRaw(tableKey, rowKey, display, cell, raw, zone);
+                        // Proven by structure: this row is a full-width section band and the cell lies beyond the last
+                        // signed graph. It is a markup defect outside the table, not a value: listed, never summed.
+                        IgnoredTrailer ignored = new IgnoredTrailer();
+                        ignored.FileName = zone.FileName;
+                        ignored.TableKey = tableKey;
+                        ignored.RowDisplay = display;
+                        ignored.Column = cell.ColumnStart;
+                        ignored.Raw = raw;
+                        zone.IgnoredTrailers.Add(ignored);
                     }
                     else
                     {

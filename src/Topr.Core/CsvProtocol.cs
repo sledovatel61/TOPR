@@ -58,6 +58,22 @@ namespace Topr.Core
                                       "", "", f.NaReason));
                 }
 
+                // Numbers beyond the signed grid of a section band: ignored, listed with file, row and raw text. No sum.
+                for (int i = 0; i < set.Slots.Count; i++)
+                {
+                    ZoneSlot slot = set.Slots[i];
+                    if (slot.Reading == null) continue;
+                    for (int t = 0; t < slot.Reading.IgnoredTrailers.Count; t++)
+                    {
+                        IgnoredTrailer item = slot.Reading.IgnoredTrailers[t];
+                        sb.AppendLine(Row("IGNORED", summary.Period, slot.Zone, slot.Version, item.TableKey, "",
+                                          item.RowDisplay, "гр. " + (item.Column + 1).ToString(CultureInfo.InvariantCulture),
+                                          "вне таблицы: проигнорировано", item.Raw,
+                                          "", "", "", "", "", "", "", item.FileName, Hashing.Short(slot.Sha256, 8),
+                                          "дефект разметки: число за пределом подписанной сетки после полноширинной секционной полосы; в сумму не входит (не ноль)"));
+                    }
+                }
+
                 // Every digit-free mark is listed with its exact raw text: it is skipped, never a zero.
                 for (int i = 0; i < summary.Fields.Count; i++)
                 {

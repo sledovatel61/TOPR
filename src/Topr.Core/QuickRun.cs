@@ -252,7 +252,7 @@ namespace Topr.Core
             string protocolPath = null;
 
             // An incomplete summary always comes with its protocol, whatever the mode.
-            if (request.FilledCellsOnly || summary.Incomplete)
+            if (request.FilledCellsOnly || summary.Incomplete || CountIgnored(set) > 0)
             {
                 protocolPath = UniqueProtocolPath(request.OutputFolder, baseName);
                 string protocolError;
@@ -277,6 +277,12 @@ namespace Topr.Core
             result.OutputPath = outPath;
             result.ProtocolPath = protocolPath ?? string.Empty;
             result.StatusLine = "Готово: " + zones.Count + " " + ReportWord(zones.Count) + ". ";
+            int ignoredTrailers = CountIgnored(set);
+            if (ignoredTrailers > 0)
+            {
+                result.StatusLine += "Вне таблицы проигнорировано: " + ignoredTrailers.ToString(CultureInfo.InvariantCulture) +
+                                     " (см. протокол; в сумму не входят). ";
+            }
             if (summary.Incomplete)
             {
                 result.StatusLine += "Свод НЕПОЛНЫЙ: пустые ячейки не считались нулём (позиций с пустыми: " +
@@ -693,6 +699,17 @@ namespace Topr.Core
         {
             AddNote(result, fileName, problem, action);
             result.HasOtherBlocks = true;
+        }
+
+        /// <summary>Numbers beyond the signed grid of section bands, ignored and listed in the protocol.</summary>
+        private static int CountIgnored(ReportSet set)
+        {
+            int n = 0;
+            for (int i = 0; i < set.Slots.Count; i++)
+            {
+                if (set.Slots[i].Reading != null) n += set.Slots[i].Reading.IgnoredTrailers.Count;
+            }
+            return n;
         }
 
         /// <summary>A blocking line that is not a blocker by itself (a counting line after the listed items).</summary>

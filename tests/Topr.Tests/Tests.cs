@@ -100,6 +100,7 @@ namespace Topr.Tests
             Run("33. Запись с цифрами и ошибкой («7/») остаётся неизвестной и блокирует", TestDigitBearingMistakeBlocks);
             Run("34. Текст без цифр («abc» и «/») пропускается в обоих режимах, не блокирует, протокол сохраняет текст", TestDigitFreeTextSkippedBothModes);
             Run("35. Одно неподтверждённое число: блокирует отдельно, подтверждается только точная позиция, свод НЕПОЛНЫЙ", TestIsolatedConfirmedByField);
+            Run("36. Хвост за подписанной сеткой после полноширинной полосы: проигнорирован, не блокирует, итог не меняет, в протоколе с сырым текстом", TestBandTrailerIgnoredInFilledMode);
 
             Console.WriteLine();
             Console.WriteLine("Пройдено проверок: " + Check.Passed + ", ошибок: " + Check.Failures.Count);
@@ -1658,6 +1659,94 @@ namespace Topr.Tests
             Check.Contains(protocol, "EXCLUDED", "исключение записано в протокол");
         }
 
+        // ---------------------------------------------------------------- 36
+        private static QuickRunResult RunFilled(string template, string input, string output)
+        {
+            QuickRunRequest request = new QuickRunRequest();
+            request.TemplatePath = template;
+            request.InputFolder = input;
+            request.OutputFolder = output;
+            request.PeriodLabel = "p";
+            request.FilledCellsOnly = true;
+            return QuickRun.Run(request);
+        }
+
+        private static string FieldLines(string protocolPath)
+        {
+            string[] lines = File.ReadAllLines(protocolPath, Encoding.UTF8);
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < lines.Length; i++)
+            {
+                if (lines[i].StartsWith("FIELD;", StringComparison.Ordinal)) sb.AppendLine(lines[i]);
+            }
+            return sb.ToString();
+        }
+
+        private static void TestBandTrailerIgnoredInFilledMode()
+        {
+            string template = MakeTemplate(Folder("ignored-band"));
+
+            // The clean report: a full-width section band over the named graphs and nothing beyond the grid.
+            List<TableSpec> clean = SyntheticForm.Build();
+            int bandTable = -1;
+            int bandRow = -1;
+            for (int t = 0; t < clean.Count && bandTable < 0; t++)
+            {
+                for (int r = 1; r < clean[t].Rows.Count; r++)
+                {
+                    RowSpec candidate = clean[t].Rows[r];
+                    if (candidate.Cells.Count == 1 && candidate.Cells[0].Span == clean[t].Columns)
+                    {
+                        bandTable = t;
+                        bandRow = r;
+                        break;
+                    }
+                }
+            }
+            Check.True(bandTable >= 0, "в синтетическом бланке есть секционная полоса");
+            if (bandTable < 0) return;
+
+            // The defective report, as in the DOC: the band's cell covers every named position; after it, beyond the grid,
+            // several cells follow and the last one holds «1/3».
+            List<TableSpec> dirty = SyntheticForm.Build();
+            dirty[bandTable].Columns = dirty[bandTable].Columns + 2;
+            dirty[bandTable].Rows[bandRow].Cells.Add(SyntheticDocx.C(""));
+            dirty[bandTable].Rows[bandRow].Cells.Add(SyntheticDocx.C("1/3"));
+
+            string cleanIn = Folder("ignored-clean-in");
+            SyntheticDocx.Save(Path.Combine(cleanIn, "Зона 1.docx"), "Синтетический бланк", clean, SyntheticForm.Constant("2"));
+            string dirtyIn = Folder("ignored-dirty-in");
+            SyntheticDocx.Save(Path.Combine(dirtyIn, "Зона 1.docx"), "Синтетический бланк", dirty, SyntheticForm.Constant("2"));
+
+            // The ordinary filled-cells run, with no exclusion of any kind.
+            QuickRunResult cleanRes = RunFilled(template, cleanIn, Folder("ignored-clean-out"));
+            QuickRunResult dirtyRes = RunFilled(template, dirtyIn, Folder("ignored-dirty-out"));
+
+            Check.True(cleanRes.Built, "чистый отчёт собран: " + ProblemsText(cleanRes));
+            Check.True(dirtyRes.Built, "хвост за подписанной сеткой не блокирует и не требует exclude-isolated: " + ProblemsText(dirtyRes));
+            Check.Equal(0, dirtyRes.BlockingIsolated.Count, "хвост не предлагается к подтверждению");
+            Check.Equal(0, dirtyRes.ExcludedIsolated.Count, "исключений не понадобилось");
+            Check.Contains(dirtyRes.StatusLine, "проигнорировано", "в статусе сказано, что хвост проигнорирован");
+            Check.True(cleanRes.StatusLine.Contains("НЕПОЛНЫЙ") == dirtyRes.StatusLine.Contains("НЕПОЛНЫЙ"),
+                       "наличие хвоста не меняет полноту свода");
+
+            if (!dirtyRes.Built || dirtyRes.ProtocolPath.Length == 0 || !File.Exists(dirtyRes.ProtocolPath)) return;
+            if (!cleanRes.Built || cleanRes.ProtocolPath.Length == 0 || !File.Exists(cleanRes.ProtocolPath)) return;
+
+            string dirtyProtocol = File.ReadAllText(dirtyRes.ProtocolPath, Encoding.UTF8);
+            Check.Contains(dirtyProtocol, "IGNORED;", "хвост записан в протокол");
+            Check.Contains(dirtyProtocol, ";1/3;", "сырой текст 1/3 записан в протокол");
+            Check.Contains(dirtyProtocol, "вне таблицы", "указано, что это вне таблицы");
+            Check.Contains(dirtyProtocol, "в сумму не входит", "указана причина: в сумму не входит");
+            Check.False(dirtyProtocol.Contains("ISOLATED;"), "хвост не записан как изолированное значение");
+
+            // Zero contribution: every FIELD line (sums, counts, states) is identical with and without the tail.
+            string cleanFields = FieldLines(cleanRes.ProtocolPath);
+            string dirtyFields = FieldLines(dirtyRes.ProtocolPath);
+            Check.True(cleanFields.Length > 0, "в чистом протоколе есть строки полей");
+            Check.Equal(cleanFields, dirtyFields, "хвост не меняет ни одного поля итога (ноль не подставлен)");
+        }
+
         // ---------------------------------------------------------------- 27
         private static void TestSectionBandTrailer()
         {
@@ -1692,12 +1781,19 @@ namespace Topr.Tests
             ZoneReading reading = ReportReader.Read(report, model, null);
             Check.Equal(0, reading.UnmatchedRows.Count, "секционная полоса с хвостовой ячейкой не становится неузнанной строкой");
 
+            // Behind a full-width band the number is a markup defect: ignored and listed, not an isolated value.
+            bool ignoredTrailer = false;
+            for (int i = 0; i < reading.IgnoredTrailers.Count; i++)
+            {
+                if (reading.IgnoredTrailers[i].Raw == "1/3") ignoredTrailer = true;
+            }
+            Check.True(ignoredTrailer, "хвост за подписанной сеткой записан как проигнорированный, с сырым текстом");
             bool isolated = false;
             for (int i = 0; i < reading.Orphans.Count; i++)
             {
                 if (reading.Orphans[i].Raw == "1/3") isolated = true;
             }
-            Check.True(isolated, "хвостовое число записано как изолированное значение с сырым текстом");
+            Check.False(isolated, "хвост за подписанной сеткой не становится изолированным значением");
         }
 
         // ---------------------------------------------------------------- 28
