@@ -109,6 +109,7 @@ namespace Topr.Tests
             Run("42. Раздел 3.2: экспорт шести строк тем, шесть таблиц, перенос строк", TestThemesExportRows);
             Run("43. Раздел 3.2: объединённый «+» (по горизонтали и по вертикали) блокируется и не дублируется", TestThemesMergedMark);
             Run("44. Раздел 3.2: учебная строка «Например» не переносится вместе с «+»", TestThemesExampleRowSkipped);
+            Run("45. Раздел 3.2: в Word перед каждой темой красный «ФИО: » и источник; текст темы и «+» как раньше", TestThemeSourcePrefixRed);
 
             Console.WriteLine();
             Console.WriteLine("Пройдено проверок: " + Check.Passed + ", ошибок: " + Check.Failures.Count);
@@ -1181,12 +1182,121 @@ namespace Topr.Tests
             GridTable themes = tables[5];
             Check.Equal(7, themes.Rows.Count, "шапка и шесть строк тем");
             Check.Equal("НАЗВАНИЕ ТЕМЫ", themes.Rows[0].Cells[0].Text, "шапка не изменилась");
-            Check.Equal("ТЕМА 1", themes.Rows[1].Cells[0].Text, "первая строка: ТЕМА 1");
+            Check.True(themes.Rows[1].Cells[0].Text.EndsWith("ТЕМА 1", StringComparison.Ordinal), "первая строка: ТЕМА 1 (перед ней красный источник)");
             Check.Equal("+", themes.Rows[1].Cells[1].Text, "ТЕМА 1 отмечена в ИНФОРМ. ПИСЬМО");
-            Check.Equal("ТЕМА 2", themes.Rows[2].Cells[0].Text, "вторая строка: ТЕМА 2");
+            Check.True(themes.Rows[2].Cells[0].Text.EndsWith("ТЕМА 2", StringComparison.Ordinal), "вторая строка: ТЕМА 2");
             Check.Equal("+", themes.Rows[2].Cells[2].Text, "ТЕМА 2 отмечена в ОБЗОР");
             Check.Equal("+", themes.Rows[2].Cells[3].Text, "ТЕМА 2 отмечена в МЕТОД. РЕКОМЕНДАЦИИ");
-            Check.Equal("ТЕМА 2", themes.Rows[6].Cells[0].Text, "последняя строка (третий источник) записана");
+            Check.True(themes.Rows[6].Cells[0].Text.EndsWith("ТЕМА 2", StringComparison.Ordinal), "последняя строка (третий источник) записана");
+        }
+
+        // ---------------------------------------------------------------- 45
+        private static void TestThemeSourcePrefixRed()
+        {
+            // Synthetic names only. A recognised person is taken from the file name, an unrecognised file is named as the source.
+            Check.Equal("Тестов Т.Т.", DocxExporter.ThemeSourceLabel("Тестов Т.Т. Зона 1.docx"), "инициалы из имени файла");
+            Check.Equal("Тестов Тест Тестович", DocxExporter.ThemeSourceLabel("Тестов Тест Тестович.docx"), "полное ФИО из имени файла");
+            Check.Equal("[источник: Зона 1]", DocxExporter.ThemeSourceLabel("Зона 1.docx"), "нет ФИО — имя файла как источник");
+            Check.Equal("[источник: Тестов Т.Т. Иванов И.И.]", DocxExporter.ThemeSourceLabel("Тестов Т.Т. Иванов И.И..docx"), "два кандидата — не угадываем");
+
+            string folder = Folder("theme-prefix");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+
+            string[] headers = { "НАЗВАНИЕ ТЕМЫ", "ИНФОРМ. ПИСЬМО", "ОБЗОР", "МЕТОД. РЕКОМЕНДАЦИИ" };
+            string[][] firstRows = {
+                new string[] { "ТЕМА 1", "+", "", "" },
+                new string[] { "ТЕМА 2", "", "+", "+" }
+            };
+            string[][] secondRows = { new string[] { "ТЕМА 3", "", "", "+" } };
+            List<AcceptedZone> zones = new List<AcceptedZone>();
+            string named = MakeReportWithThemes(folder, "Тестов Т.Т. Зона 1.docx", headers, firstRows);
+            string plain = MakeReportWithThemes(folder, "Зона 2.docx", headers, secondRows);
+            zones.Add(Accept("01", "v1", ReportReader.Read(named, model, null)));
+            zones.Add(Accept("02", "v1", ReportReader.Read(plain, model, null)));
+
+            PilotSummary summary = SummaryEngine.Build(model, zones, "II полугодие");
+            Check.Equal(3, summary.Themes.Count, "три темы из двух отчётов, без дедупликации");
+
+            string outPath = Path.Combine(folder, "prefix.docx");
+            ExportResult result = DocxExporter.ExportSummary(templatePath, summary, outPath);
+            Check.True(result.Ok, "экспорт с префиксами: " + result.Error);
+
+            string error;
+            XDocument document = DocxIO.LoadDocument(outPath, out error);
+            Check.True(document != null, "итог открывается: " + error);
+            if (document == null) return;
+
+            // Every theme gets its own «ФИО: » run; the label runs are red; the title runs are not.
+            int fioRuns = 0;
+            int redLabels = 0;
+            int redTitles = 0;
+            foreach (XElement run in document.Descendants(DocxIO.W + "r"))
+            {
+                string text = RunText(run);
+                bool red = IsRed(run);
+                if (text == "ФИО: ")
+                {
+                    fioRuns++;
+                    Check.True(red, "«ФИО: » красный");
+                }
+                else if (text == "Тестов Т.Т. " || text == "[источник: Зона 2] ")
+                {
+                    if (red) redLabels++;
+                }
+                else if (text == "ТЕМА 1" || text == "ТЕМА 2" || text == "ТЕМА 3")
+                {
+                    if (red) redTitles++;
+                }
+            }
+            Check.Equal(3, fioRuns, "у каждой темы отдельный run «ФИО: »");
+            Check.Equal(3, redLabels, "метка источника красная у каждой темы (ФИО или имя файла)");
+            Check.Equal(0, redTitles, "текст темы не окрашен в красный");
+
+            // The label of a recognised person sits in front of the title in the same cell.
+            Check.True(CellTextOf(document, "ТЕМА 1").StartsWith("ФИО: Тестов Т.Т. ТЕМА 1", StringComparison.Ordinal), "ФИО перед темой в той же ячейке");
+            Check.True(CellTextOf(document, "ТЕМА 3").StartsWith("ФИО: [источник: Зона 2] ТЕМА 3", StringComparison.Ordinal), "неизвестное ФИО — имя файла перед темой");
+
+            // The mark columns are untouched: «+» stays in its own cell.
+            GridTable themes = GridTable.ReadBodyTables(document, out error)[5];
+            Check.Equal("+", themes.Rows[1].Cells[1].Text, "ТЕМА 1 — «+» в ИНФОРМ. ПИСЬМО как раньше");
+            Check.Equal("+", themes.Rows[2].Cells[3].Text, "ТЕМА 2 — «+» в МЕТОД. РЕКОМЕНДАЦИИ как раньше");
+
+            // Removing the prefix runs leaves the theme exactly as before.
+            Check.True(CellTextOf(document, "ТЕМА 2").EndsWith("ТЕМА 2", StringComparison.Ordinal), "тема без префикса совпадает");
+        }
+
+        private static string RunText(XElement run)
+        {
+            StringBuilder sb = new StringBuilder();
+            foreach (XElement t in run.Elements(DocxIO.W + "t")) sb.Append(t.Value);
+            return sb.ToString();
+        }
+
+        private static bool IsRed(XElement run)
+        {
+            XElement props = run.Element(DocxIO.W + "rPr");
+            if (props == null) return false;
+            XElement color = props.Element(DocxIO.W + "color");
+            return color != null && string.Equals(color.Attribute(DocxIO.W + "val") == null ? string.Empty : color.Attribute(DocxIO.W + "val").Value, "FF0000", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // The text of the table cell whose own title run equals the given title.
+        private static string CellTextOf(XDocument document, string title)
+        {
+            foreach (XElement cell in document.Descendants(DocxIO.W + "tc"))
+            {
+                bool hasTitle = false;
+                foreach (XElement run in cell.Descendants(DocxIO.W + "r"))
+                {
+                    if (RunText(run) == title) hasTitle = true;
+                }
+                if (!hasTitle) continue;
+                StringBuilder sb = new StringBuilder();
+                foreach (XElement run in cell.Descendants(DocxIO.W + "r")) sb.Append(RunText(run));
+                return sb.ToString();
+            }
+            return string.Empty;
         }
 
         // ---------------------------------------------------------------- 43

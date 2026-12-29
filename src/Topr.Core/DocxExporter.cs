@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 namespace Topr.Core
@@ -306,6 +308,7 @@ namespace Topr.Core
                 List<XElement> cells = new List<XElement>(tr.Elements(DocxIO.W + "tc"));
 
                 SetCellText(cells[titleCell.CellIndex], theme == null ? string.Empty : theme.TitleRaw);
+                if (theme != null) AddSourcePrefix(cells[titleCell.CellIndex], ThemeSourceLabel(theme.File));
                 for (int k = 0; k < canon.Columns.Count; k++)
                 {
                     bool marked = theme != null && theme.CategoryKeys.Contains(canon.Columns[k].Key);
@@ -325,6 +328,90 @@ namespace Topr.Core
 
             result.ThemeRows = summary.Themes.Count;
             return null;
+        }
+
+        // ------------------------------------------------------------------ source of each theme (Word copy only)
+
+        /// <summary>
+        /// The label written in red before a theme in the Word copy. It is the person named in the file name when that
+        /// is recognised without doubt («Фамилия И.О.» or «Фамилия Имя Отчество»); otherwise the file name itself,
+        /// shown as an explicitly marked source «[источник: имя файла]». No name is ever invented.
+        /// </summary>
+        public static string ThemeSourceLabel(string fileName)
+        {
+            string name = Path.GetFileNameWithoutExtension(fileName ?? string.Empty);
+            string person = RecognisePersonInFileName(name);
+            return person ?? "[источник: " + name + "]";
+        }
+
+        // Surname and two initials: «Фамилия И.О.», «Фамилия_И_О» and similar.
+        private static readonly Regex InitialsNamePattern = new Regex(
+            @"(?<![\p{L}])([А-ЯЁ][а-яё]{2,})[\s_\-]+([А-ЯЁ])[\s_\.]*([А-ЯЁ])(?![\p{L}])", RegexOptions.CultureInvariant);
+
+        // Full name: «Фамилия Имя Отчество».
+        private static readonly Regex FullNamePattern = new Regex(
+            @"(?<![\p{L}])([А-ЯЁ][а-яё]{2,})[\s_\-]+([А-ЯЁ][а-яё]{2,})[\s_\-]+([А-ЯЁ][а-яё]{2,})(?![\p{L}])", RegexOptions.CultureInvariant);
+
+        /// <summary>The one person named in the file name, or null when there is none or more than one candidate.</summary>
+        private static string RecognisePersonInFileName(string name)
+        {
+            MatchCollection initials = InitialsNamePattern.Matches(name);
+            MatchCollection full = FullNamePattern.Matches(name);
+            if (initials.Count == 1 && full.Count == 0)
+            {
+                Match m = initials[0];
+                return m.Groups[1].Value + " " + m.Groups[2].Value + "." + m.Groups[3].Value + ".";
+            }
+            if (initials.Count == 0 && full.Count == 1)
+            {
+                Match m = full[0];
+                return m.Groups[1].Value + " " + m.Groups[2].Value + " " + m.Groups[3].Value;
+            }
+            return null;
+        }
+
+        // Run-property children that come after w:color in the schema order: the colour is inserted before them.
+        private static readonly string[] PropertiesAfterColor =
+        {
+            "spacing", "w", "kern", "position", "sz", "szCs", "highlight", "u", "effect", "bdr", "shd",
+            "fitText", "vertAlign", "rtl", "cs", "em", "lang", "eastAsianLayout", "specVanish", "oMath"
+        };
+
+        /// <summary>
+        /// Two red runs in front of the theme title: «ФИО: » and the label. They are separate runs, so they can be
+        /// edited or deleted without touching the title, which keeps its own formatting.
+        /// </summary>
+        private static void AddSourcePrefix(XElement tc, string label)
+        {
+            XNamespace w = DocxIO.W;
+            XElement paragraph = tc.Element(w + "p");
+            if (paragraph == null) return;
+
+            XElement firstRun = paragraph.Element(w + "r");
+            XElement sourceProps = firstRun == null ? null : firstRun.Element(w + "rPr");
+            XElement fio = RedRun(w, sourceProps, "ФИО: ");
+            XElement who = RedRun(w, sourceProps, label + " ");
+            if (firstRun != null) firstRun.AddBeforeSelf(fio, who);
+            else paragraph.Add(fio, who);
+        }
+
+        private static XElement RedRun(XNamespace w, XElement sourceProps, string text)
+        {
+            XElement props = sourceProps == null ? new XElement(w + "rPr") : new XElement(sourceProps);
+            props.Elements(w + "color").Remove();
+
+            XElement color = new XElement(w + "color", new XAttribute(w + "val", "FF0000"));
+            XElement after = null;
+            foreach (XElement child in props.Elements())
+            {
+                if (Array.IndexOf(PropertiesAfterColor, child.Name.LocalName) >= 0) { after = child; break; }
+            }
+            if (after != null) after.AddBeforeSelf(color);
+            else props.Add(color);
+
+            XElement run = new XElement(w + "r", props);
+            run.Add(TextElement(w, text));
+            return run;
         }
 
         /// <summary>Writes text into a run: line breaks and tabs become w:br and w:tab, so the report's layout survives.</summary>
