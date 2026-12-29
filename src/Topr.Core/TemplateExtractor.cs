@@ -227,10 +227,11 @@ namespace Topr.Core
                     if (seen.TryGetValue(row.Key, out existing))
                     {
                         table.Ambiguous = true;
-                        table.AmbiguityReason = "две строки с одинаковым путём «" + row.DisplayPath +
+                        string where = (row.Block.Length > 0 ? row.Block + " > " : string.Empty) + row.DisplayPath;
+                        table.AmbiguityReason = "две строки с одинаковым путём «" + where +
                                                 "» (включая повторные «Всего»): нельзя однозначно сопоставить.";
                         issues.Add(Severity.Error, "row-duplicate",
-                            table.TableKey + ": повторяющийся путь строки «" + row.DisplayPath + "»", table.TableKey);
+                            table.TableKey + ": повторяющийся путь строки «" + where + "»", table.TableKey);
                     }
                     else
                     {

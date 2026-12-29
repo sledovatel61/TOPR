@@ -227,12 +227,6 @@ namespace Topr.Core
                         sb.Append(t.Value);
                     }
                 }
-                string tabbed = null;
-                foreach (XElement tab in p.Descendants(DocxIO.W + "tab"))
-                {
-                    if (tabbed == null) tabbed = string.Empty;
-                }
-                if (p.Element(DocxIO.W + "pPr") != null) { /* paragraph mark only, no text */ }
             }
             return sb.ToString().Trim();
         }

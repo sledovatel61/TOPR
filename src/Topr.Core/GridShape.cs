@@ -14,8 +14,14 @@ namespace Topr.Core
         public string ParentKey = string.Empty;
         public bool HasLabel;
         public readonly List<GridCell> DataCells = new List<GridCell>();
+
+        /// <summary>Labels written in this very row, left to right (vertical-merge echoes included).</summary>
         public readonly List<string> PathKeys = new List<string>();
         public readonly List<string> PathDisplays = new List<string>();
+
+        /// <summary>Full parent context: every label from the block down to this row, in order.</summary>
+        public readonly List<string> ChainKeys = new List<string>();
+        public readonly List<string> ChainDisplays = new List<string>();
     }
 
     /// <summary>
@@ -25,6 +31,15 @@ namespace Topr.Core
     /// </summary>
     public static class GridShape
     {
+        /// <summary>One label on the context stack: a row's own label or a parent that is still open.</summary>
+        private sealed class LabelNode
+        {
+            public int Start;
+            public string Key = string.Empty;
+            public string Display = string.Empty;
+            public bool Full;
+        }
+
         public static int DetectHeaderRows(GridTable grid)
         {
             int count = 0;
@@ -98,15 +113,19 @@ namespace Topr.Core
         }
 
         /// <summary>
-        /// Row identities: block (full-width band row) + the FULL chain of visible labels.
-        /// Every prefix of the chain is itself an identity, so a nested label never borrows a
-        /// parent from an unrelated neighbouring row - the chain is derived from the row itself.
-        /// Two rows with the same visible path really are indistinguishable and must be flagged.
+        /// Row identities: block (full-width band row) + the parent context + the row's own labels.
+        ///
+        /// The parent context is a stack of open labels, filled from the rows above in the same
+        /// block (see PushLabel below). A row therefore carries its ancestors with it:
+        /// «ИЗ НИХ / ПРЕСТУПЛЕНИЙ ПРОШЛЫХ ЛЕТ» under «Всего» and the same pair under «Изнасиловано … всего»
+        /// are different identities, while both rows keep only their own labels visible in the form.
+        /// Two rows with the same full chain really are indistinguishable and must be flagged.
         /// </summary>
         public static List<RowShape> Rows(GridTable grid, int headerRows, int dataStart, bool labelsOptional)
         {
             List<RowShape> rows = new List<RowShape>();
             string block = string.Empty;
+            List<LabelNode> context = new List<LabelNode>();
 
             for (int r = headerRows; r < grid.Rows.Count; r++)
             {
@@ -115,6 +134,7 @@ namespace Topr.Core
                 if (gridRow.IsBandRow)
                 {
                     block = TextNorm.Key(gridRow.Cells[0].Text);
+                    context.Clear();
                     continue;
                 }
 
@@ -125,26 +145,25 @@ namespace Topr.Core
                 for (int c = 0; c < gridRow.Cells.Count; c++)
                 {
                     GridCell cell = gridRow.Cells[c];
-                    if (cell.ColumnStart >= dataStart) continue;
-                    string key = TextNorm.Key(cell.Text);
-                    if (key.Length == 0) continue;
-                    shape.PathKeys.Add(key);
-                    shape.PathDisplays.Add(TextNorm.Clean(cell.Text));
+                    if (cell.ColumnStart >= dataStart) shape.DataCells.Add(cell);
                 }
 
                 for (int c = 0; c < gridRow.Cells.Count; c++)
                 {
                     GridCell cell = gridRow.Cells[c];
-                    if (cell.ColumnStart >= dataStart) shape.DataCells.Add(cell);
+                    if (cell.ColumnStart >= dataStart) continue;
+                    string key = TextNorm.Key(cell.Text);
+                    if (key.Length == 0) continue;               // empty label cell: transparent
+                    shape.PathKeys.Add(key);
+                    shape.PathDisplays.Add(TextNorm.Clean(cell.Text));
+                    PushLabel(context, cell, key, dataStart);
                 }
 
                 if (shape.PathKeys.Count == 0 && shape.DataCells.Count == 0) continue;
 
-                shape.DisplayPath = TextNorm.ToDisplayPath(shape.PathDisplays);
-                shape.HasLabel = shape.PathKeys.Count > 0;
-
-                if (!shape.HasLabel)
+                if (shape.PathKeys.Count == 0)
                 {
+                    shape.HasLabel = false;
                     shape.Key = labelsOptional
                         ? "R" + (rows.Count + 1).ToString()
                         : block + "|<БЕЗ ПОДПИСИ>#r" + gridRow.Index.ToString();
@@ -152,25 +171,84 @@ namespace Topr.Core
                     continue;
                 }
 
-                string chain = block;
-                for (int i = 0; i < shape.PathKeys.Count; i++)
+                shape.HasLabel = true;
+                for (int i = 0; i < context.Count; i++)
                 {
-                    chain = chain.Length == 0 ? shape.PathKeys[i] : chain + "|" + shape.PathKeys[i];
+                    shape.ChainKeys.Add(context[i].Key);
+                    shape.ChainDisplays.Add(context[i].Display);
                 }
 
-                // ParentKey must be the chain WITHOUT the last component.
-                StringBuilder parent = new StringBuilder(block);
-                for (int i = 0; i < shape.PathKeys.Count - 1; i++)
-                {
-                    parent.Append(parent.Length > 0 ? "|" : string.Empty);
-                    parent.Append(shape.PathKeys[i]);
-                }
-                shape.ParentKey = parent.ToString();
-                shape.Key = chain;
-
+                shape.DisplayPath = TextNorm.ToDisplayPath(shape.ChainDisplays);
+                shape.Key = JoinChain(block, shape.ChainKeys, shape.ChainKeys.Count);
+                shape.ParentKey = JoinChain(block, shape.ChainKeys, shape.ChainKeys.Count - 1);
                 rows.Add(shape);
             }
             return rows;
+        }
+
+        /// <summary>
+        /// Puts one label cell onto the context stack.
+        ///
+        /// • A continuation cell (vertical merge) is already on the stack from the row where its group
+        ///   starts: it is not pushed again.
+        /// • A breakdown marker («ИЗ НИХ», «В Т.Ч.») is a CHILD of the label next to it: it does not
+        ///   replace a sibling at the same level, it only closes deeper levels.
+        /// • Any other label replaces the labels at its level and below.
+        /// • A full-width label («Всего», «… всего») is a total for the rows under it. A label that does
+        ///   not cover the full width does not close such a total, so the breakdown below it keeps the total as parent.
+        /// </summary>
+        private static void PushLabel(List<LabelNode> context, GridCell cell, string key, int dataStart)
+        {
+            if (cell.Merge == VMergeKind.Continue && IsOnContext(context, cell.ColumnStart, key)) return;
+
+            bool marker = IsBreakdownMarker(key);
+            bool full = cell.ColumnStart == 0 && cell.ColumnEnd >= dataStart - 1;
+
+            while (context.Count > 0)
+            {
+                LabelNode top = context[context.Count - 1];
+                bool pop = marker
+                    ? top.Start > cell.ColumnStart
+                    : top.Start >= cell.ColumnStart && !(top.Full && !full);
+                if (!pop) break;
+                context.RemoveAt(context.Count - 1);
+            }
+
+            LabelNode node = new LabelNode();
+            node.Start = cell.ColumnStart;
+            node.Key = key;
+            node.Display = TextNorm.Clean(cell.Text);
+            node.Full = full;
+            context.Add(node);
+        }
+
+        private static bool IsOnContext(List<LabelNode> context, int start, string key)
+        {
+            for (int i = 0; i < context.Count; i++)
+            {
+                if (context[i].Start == start && context[i].Key == key) return true;
+            }
+            return false;
+        }
+
+        /// <summary>Breakdown labels of the form: «из них», «в т.ч.», «в том числе» (with or without colon).</summary>
+        private static bool IsBreakdownMarker(string key)
+        {
+            return key.StartsWith("ИЗ НИХ", StringComparison.Ordinal) ||
+                   key.StartsWith("В Т.Ч", StringComparison.Ordinal) ||
+                   key.StartsWith("В ТОМ ЧИСЛЕ", StringComparison.Ordinal);
+        }
+
+        /// <summary>Block followed by the first <paramref name="count"/> chain keys, separated by '|'.</summary>
+        private static string JoinChain(string block, List<string> chain, int count)
+        {
+            StringBuilder sb = new StringBuilder(block);
+            for (int i = 0; i < count; i++)
+            {
+                if (sb.Length > 0) sb.Append('|');
+                sb.Append(chain[i]);
+            }
+            return sb.ToString();
         }
     }
 }

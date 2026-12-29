@@ -31,43 +31,59 @@ namespace Topr.Tests
         {
             TableSpec t = new TableSpec();
             t.Columns = 2;
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("Приложение:"), SyntheticDocx.C("Синтетический бланк ТОПР")));
+            t.Rows.Add(Mk(SyntheticDocx.C("Приложение:"), SyntheticDocx.C("Синтетический бланк ТОПР")));
             return t;
         }
 
-        private static List<SyntheticDocx.CellSpec> Headers(string prefix, int count)
+        private static List<CellSpec> Headers(string prefix, int count)
         {
-            List<SyntheticDocx.CellSpec> list = new List<SyntheticDocx.CellSpec>();
+            List<CellSpec> list = new List<CellSpec>();
             for (int i = 1; i <= count; i++) list.Add(SyntheticDocx.C(prefix + i.ToString("00")));
             return list;
         }
 
-        private static List<SyntheticDocx.CellSpec> Values(int count)
+        private static List<CellSpec> Values(int count)
         {
-            List<SyntheticDocx.CellSpec> list = new List<SyntheticDocx.CellSpec>();
+            List<CellSpec> list = new List<CellSpec>();
             for (int i = 0; i < count; i++) list.Add(SyntheticDocx.V());
             return list;
         }
 
-        private static RowSpec Row(params SyntheticDocx.CellSpec[] head)
+        /// <summary>
+        /// Builds one row from single cells and from value blocks (CellSpec[]), in any order.
+        /// C# does not flatten an array that sits between other arguments of a params call.
+        /// </summary>
+        private static RowSpec Mk(params object[] parts)
         {
-            return SyntheticDocx.R(head);
+            List<CellSpec> cells = new List<CellSpec>();
+            for (int i = 0; i < parts.Length; i++)
+            {
+                CellSpec one = parts[i] as CellSpec;
+                if (one != null) cells.Add(one);
+                else cells.AddRange((CellSpec[])parts[i]);
+            }
+            return SyntheticDocx.R(cells.ToArray());
+        }
+
+        private static RowSpec Row(params CellSpec[] head)
+        {
+            return Mk(head);
         }
 
         private static RowSpec RowValues(int labelSpan, string label, int values)
         {
-            List<SyntheticDocx.CellSpec> cells = new List<SyntheticDocx.CellSpec>();
+            List<CellSpec> cells = new List<CellSpec>();
             cells.Add(SyntheticDocx.C(label, labelSpan));
             cells.AddRange(Values(values));
-            return SyntheticDocx.R(cells.ToArray());
+            return Mk(cells.ToArray());
         }
 
         private static RowSpec RowValues(string label, int values, string merge)
         {
-            List<SyntheticDocx.CellSpec> cells = new List<SyntheticDocx.CellSpec>();
+            List<CellSpec> cells = new List<CellSpec>();
             cells.Add(SyntheticDocx.C(label, 1, merge));
             cells.AddRange(Values(values));
-            return SyntheticDocx.R(cells.ToArray());
+            return Mk(cells.ToArray());
         }
 
         /// <summary>T2: 15 grid columns, 11 data columns, five blocks worth of rows.</summary>
@@ -76,26 +92,28 @@ namespace Topr.Tests
             TableSpec t = new TableSpec();
             t.Columns = 15;
 
-            List<SyntheticDocx.CellSpec> header = new List<SyntheticDocx.CellSpec>();
+            List<CellSpec> header = new List<CellSpec>();
             header.Add(SyntheticDocx.C("КОЛИЧЕСТВО ВЫПОЛНЕННЫХ ДЕЙСТВИЙ", 4));
             header.AddRange(Headers("C", 11));
-            t.Rows.Add(SyntheticDocx.R(header.ToArray()));
+            t.Rows.Add(Mk(header.ToArray()));
 
             t.Rows.Add(SyntheticDocx.Band("БЛОК А", 15));
             t.Rows.Add(RowValues(4, "ВСЕГО", 11));
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("ИЗ НИХ", 1, "restart"), SyntheticDocx.C("ПУНКТ 1", 3), ValueCells(11)));
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("", 1, "cont"), SyntheticDocx.C("ПУНКТ 2", 3), ValueCells(11)));
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("", 1, "cont"), SyntheticDocx.C("В Т.Ч.", 2), SyntheticDocx.C("МАЛОЛЕТНИХ", 1), ValueCells(11)));
+            t.Rows.Add(Mk(SyntheticDocx.C("ИЗ НИХ", 1, "restart"), SyntheticDocx.C("ПУНКТ 1", 3), ValueCells(11)));
+            t.Rows.Add(Mk(SyntheticDocx.C("", 1, "cont"), SyntheticDocx.C("ПУНКТ 2", 3), ValueCells(11)));
+            t.Rows.Add(Mk(SyntheticDocx.C("", 1, "cont"), SyntheticDocx.C("В Т.Ч.", 2), SyntheticDocx.C("МАЛОЛЕТНИХ", 1), ValueCells(11)));
 
             t.Rows.Add(SyntheticDocx.Band("БЛОК Б", 15));
             t.Rows.Add(RowValues(4, "ВСЕГО", 11));
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("ИЗ НИХ", 1, "restart"), SyntheticDocx.C("ПРОШЛЫХ ЛЕТ", 3), ValueCells(11)));
+            t.Rows.Add(Mk(SyntheticDocx.C("ИЗ НИХ", 1, "restart"), SyntheticDocx.C("ПРОШЛЫХ ЛЕТ", 3), ValueCells(11)));
 
             // horizontally merged data cell: covers C01 + C02, empty, never summed
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("СТ. 131 ВСЕГО", 4), SyntheticDocx.D("", 2, "restart"), ValueCells(9)));
+            t.Rows.Add(Mk(SyntheticDocx.C("СТ. 131 ВСЕГО", 4), SyntheticDocx.D("", 2, "restart"), ValueCells(9)));
             // vertically merged data cell pair
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("СТ. 132 ВСЕГО", 4), SyntheticDocx.D("", 1, "restart"), ValueCells(10)));
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("ПРОШЛЫХ ЛЕТ", 4), SyntheticDocx.D("", 1, "cont"), ValueCells(10)));
+            t.Rows.Add(Mk(SyntheticDocx.C("СТ. 132 ВСЕГО", 4), SyntheticDocx.D("", 1, "restart"), ValueCells(10)));
+            // The same own labels as the first "ИЗ НИХ / ПРОШЛЫХ ЛЕТ" of block Б, but under another total
+            // («СТ. 132 ВСЕГО»). Only the parent context keeps the two rows apart - as in the real form.
+            t.Rows.Add(Mk(SyntheticDocx.C("ИЗ НИХ"), SyntheticDocx.C("ПРОШЛЫХ ЛЕТ", 3), SyntheticDocx.D("", 1, "cont"), ValueCells(10)));
 
             return t;
         }
@@ -106,26 +124,26 @@ namespace Topr.Tests
             TableSpec t = new TableSpec();
             t.Columns = 11;
 
-            List<SyntheticDocx.CellSpec> header = new List<SyntheticDocx.CellSpec>();
+            List<CellSpec> header = new List<CellSpec>();
             header.Add(SyntheticDocx.C("РАСКРЫТО ПРЕСТУПЛЕНИЙ", 3));
             header.AddRange(Headers("D", 8));
-            t.Rows.Add(SyntheticDocx.R(header.ToArray()));
+            t.Rows.Add(Mk(header.ToArray()));
 
             t.Rows.Add(SyntheticDocx.Band("НАПРАВЛЕНИЕ 1", 11));
             t.Rows.Add(RowValues(3, "ВСЕГО", 8));
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("ИЗ НИХ:", 1, "restart"), SyntheticDocx.C("С УЧАСТИЕМ", 2), ValueCells(8)));
+            t.Rows.Add(Mk(SyntheticDocx.C("ИЗ НИХ:", 1, "restart"), SyntheticDocx.C("С УЧАСТИЕМ", 2), ValueCells(8)));
 
             t.Rows.Add(SyntheticDocx.Band("НАПРАВЛЕНИЕ 2", 11));
             t.Rows.Add(RowValues(3, "ВСЕГО", 8));
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("ИЗ НИХ:", 1, "restart"), SyntheticDocx.C("С УЧАСТИЕМ", 2), ValueCells(8)));
+            t.Rows.Add(Mk(SyntheticDocx.C("ИЗ НИХ:", 1, "restart"), SyntheticDocx.C("С УЧАСТИЕМ", 2), ValueCells(8)));
 
             t.Rows.Add(SyntheticDocx.Band("НАПРАВЛЕНИЕ 3", 11));
             t.Rows.Add(RowValues(3, "ВСЕГО", 8));
 
             t.Rows.Add(SyntheticDocx.Band("ПРИНЯТО К ПРОИЗВОДСТВУ (БЕЗ ПОВТОРНЫХ)", 11));
             t.Rows.Add(RowValues(3, "ВСЕГО", 8));
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("ИЗ НИХ:", 1, "restart"), SyntheticDocx.C("ОКОНЧЕНО", 2), ValueCells(8)));
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("", 1, "cont"), SyntheticDocx.C("В Т.Ч. В СУД", 2), ValueCells(8)));
+            t.Rows.Add(Mk(SyntheticDocx.C("ИЗ НИХ:", 1, "restart"), SyntheticDocx.C("ОКОНЧЕНО", 2), ValueCells(8)));
+            t.Rows.Add(Mk(SyntheticDocx.C("", 1, "cont"), SyntheticDocx.C("В Т.Ч. В СУД", 2), ValueCells(8)));
 
             return t;
         }
@@ -136,25 +154,25 @@ namespace Topr.Tests
             TableSpec t = new TableSpec();
             t.Columns = 14;
 
-            List<SyntheticDocx.CellSpec> header = new List<SyntheticDocx.CellSpec>();
+            List<CellSpec> header = new List<CellSpec>();
             header.Add(SyntheticDocx.C("", 6));
             header.AddRange(Headers("E", 8));
-            t.Rows.Add(SyntheticDocx.R(header.ToArray()));
+            t.Rows.Add(Mk(header.ToArray()));
 
             t.Rows.Add(SyntheticDocx.Band("ИЗУЧЕНО УГОЛОВНЫХ ДЕЛ", 14));
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("ИЗ НИХ:", 1, "restart"), SyntheticDocx.C("В ПРОИЗВОДСТВЕ", 5), ValueCells(8)));
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("", 1, "cont"), SyntheticDocx.C("В Т.Ч.", 2), SyntheticDocx.C("ПРОШЛЫХ ЛЕТ", 3), ValueCells(8)));
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("", 1, "cont"), SyntheticDocx.C("ПРИОСТАНОВЛЕННЫХ", 5), ValueCells(8)));
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("", 1, "cont"), SyntheticDocx.C("В Т.Ч. ПРИОСТАНОВЛЕННЫХ", 2, "restart"), SyntheticDocx.C("ПЕРВИЧНО", 3), ValueCells(8)));
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("", 1, "cont"), SyntheticDocx.C("", 2, "cont"), SyntheticDocx.C("ПРОШЛЫХ ЛЕТ", 3), ValueCells(8)));
+            t.Rows.Add(Mk(SyntheticDocx.C("ИЗ НИХ:", 1, "restart"), SyntheticDocx.C("В ПРОИЗВОДСТВЕ", 5), ValueCells(8)));
+            t.Rows.Add(Mk(SyntheticDocx.C("", 1, "cont"), SyntheticDocx.C("В Т.Ч.", 2), SyntheticDocx.C("ПРОШЛЫХ ЛЕТ", 3), ValueCells(8)));
+            t.Rows.Add(Mk(SyntheticDocx.C("", 1, "cont"), SyntheticDocx.C("ПРИОСТАНОВЛЕННЫХ", 5), ValueCells(8)));
+            t.Rows.Add(Mk(SyntheticDocx.C("", 1, "cont"), SyntheticDocx.C("В Т.Ч. ПРИОСТАНОВЛЕННЫХ", 2, "restart"), SyntheticDocx.C("ПЕРВИЧНО", 3), ValueCells(8)));
+            t.Rows.Add(Mk(SyntheticDocx.C("", 1, "cont"), SyntheticDocx.C("", 2, "cont"), SyntheticDocx.C("ПРОШЛЫХ ЛЕТ", 3), ValueCells(8)));
 
             t.Rows.Add(SyntheticDocx.Band("ДАНО РЕКОМЕНДАЦИЙ", 14));
             t.Rows.Add(RowValues(6, "ПОДГОТОВЛЕНО ЗАКЛЮЧЕНИЙ", 8));
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("ИЗ НИХ:", 1, "restart"), SyntheticDocx.C("ПОВТОРНО", 5), ValueCells(8)));
+            t.Rows.Add(Mk(SyntheticDocx.C("ИЗ НИХ:", 1, "restart"), SyntheticDocx.C("ПОВТОРНО", 5), ValueCells(8)));
 
             t.Rows.Add(SyntheticDocx.Band("МАТЕРИАЛЫ ПРОВЕРОК", 14));
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("ВСЕГО", 6), SyntheticDocx.D("", 1, "restart"), ValueCells(3), SyntheticDocx.D("", 4, "restart")));
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("ДАНО РЕКОМЕНДАЦИЙ", 6), SyntheticDocx.D("", 1, "cont"), ValueCells(3), SyntheticDocx.D("", 4, "cont")));
+            t.Rows.Add(Mk(SyntheticDocx.C("ВСЕГО", 6), SyntheticDocx.D("", 1, "restart"), ValueCells(3), SyntheticDocx.D("", 4, "restart")));
+            t.Rows.Add(Mk(SyntheticDocx.C("ДАНО РЕКОМЕНДАЦИЙ", 6), SyntheticDocx.D("", 1, "cont"), ValueCells(3), SyntheticDocx.D("", 4, "cont")));
 
             return t;
         }
@@ -165,16 +183,16 @@ namespace Topr.Tests
             TableSpec t = new TableSpec();
             t.Columns = 27;
 
-            List<SyntheticDocx.CellSpec> header0 = new List<SyntheticDocx.CellSpec>();
+            List<CellSpec> header0 = new List<CellSpec>();
             header0.Add(SyntheticDocx.C("", 1, "restart"));
             header0.Add(SyntheticDocx.C("H01", 1, "restart"));
             header0.Add(SyntheticDocx.C("ИЗ НИХ:", 2));
             header0.Add(SyntheticDocx.C("H02", 1, "restart"));
             header0.Add(SyntheticDocx.C("ИЗ НИХ:", 2));
             for (int i = 3; i <= 22; i++) header0.Add(SyntheticDocx.C("H" + i.ToString("00")));
-            t.Rows.Add(SyntheticDocx.R(header0.ToArray()));
+            t.Rows.Add(Mk(header0.ToArray()));
 
-            List<SyntheticDocx.CellSpec> header1 = new List<SyntheticDocx.CellSpec>();
+            List<CellSpec> header1 = new List<CellSpec>();
             header1.Add(SyntheticDocx.C("", 1, "cont"));
             header1.Add(SyntheticDocx.C("", 1, "cont"));
             header1.Add(SyntheticDocx.C("ПОДПУНКТ А"));
@@ -183,12 +201,12 @@ namespace Topr.Tests
             header1.Add(SyntheticDocx.C("ПОДПУНКТ В"));
             header1.Add(SyntheticDocx.C("ПОДПУНКТ Г"));
             for (int i = 3; i <= 22; i++) header1.Add(SyntheticDocx.C("L" + i.ToString("00")));
-            t.Rows.Add(SyntheticDocx.R(header1.ToArray()));
+            t.Rows.Add(Mk(header1.ToArray()));
 
-            List<SyntheticDocx.CellSpec> data = new List<SyntheticDocx.CellSpec>();
+            List<CellSpec> data = new List<CellSpec>();
             data.Add(SyntheticDocx.C("ВСЕГО"));
             data.AddRange(Values(26));
-            t.Rows.Add(SyntheticDocx.R(data.ToArray()));
+            t.Rows.Add(Mk(data.ToArray()));
 
             return t;
         }
@@ -198,18 +216,18 @@ namespace Topr.Tests
         {
             TableSpec t = new TableSpec();
             t.Columns = 4;
-            t.Rows.Add(SyntheticDocx.R(
+            t.Rows.Add(Mk(
                 SyntheticDocx.C("НАЗВАНИЕ ТЕМЫ"),
                 SyntheticDocx.C("ИНФОРМ. ПИСЬМО"),
                 SyntheticDocx.C("ОБЗОР"),
                 SyntheticDocx.C("МЕТОД. РЕКОМЕНДАЦИИ")));
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("ТЕМА 1"), SyntheticDocx.C("+"), SyntheticDocx.C(""), SyntheticDocx.C("")));
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("ТЕМА 2"), SyntheticDocx.C(""), SyntheticDocx.C("+"), SyntheticDocx.C("+")));
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C(""), SyntheticDocx.C(""), SyntheticDocx.C(""), SyntheticDocx.C("")));
+            t.Rows.Add(Mk(SyntheticDocx.C("ТЕМА 1"), SyntheticDocx.C("+"), SyntheticDocx.C(""), SyntheticDocx.C("")));
+            t.Rows.Add(Mk(SyntheticDocx.C("ТЕМА 2"), SyntheticDocx.C(""), SyntheticDocx.C("+"), SyntheticDocx.C("+")));
+            t.Rows.Add(Mk(SyntheticDocx.C(""), SyntheticDocx.C(""), SyntheticDocx.C(""), SyntheticDocx.C("")));
             return t;
         }
 
-        private static SyntheticDocx.CellSpec[] ValueCells(int count)
+        private static CellSpec[] ValueCells(int count)
         {
             return Values(count).ToArray();
         }
@@ -248,8 +266,8 @@ namespace Topr.Tests
         {
             TableSpec t = new TableSpec();
             t.Columns = 3;
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("ЧУЖАЯ ТАБЛИЦА"), SyntheticDocx.C("X"), SyntheticDocx.C("Y")));
-            t.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("заметка"), SyntheticDocx.C("1"), SyntheticDocx.C("2")));
+            t.Rows.Add(Mk(SyntheticDocx.C("ЧУЖАЯ ТАБЛИЦА"), SyntheticDocx.C("X"), SyntheticDocx.C("Y")));
+            t.Rows.Add(Mk(SyntheticDocx.C("заметка"), SyntheticDocx.C("1"), SyntheticDocx.C("2")));
             tables.Add(t);
         }
     }

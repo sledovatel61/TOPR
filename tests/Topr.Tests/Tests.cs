@@ -180,6 +180,21 @@ namespace Topr.Tests
                 Check.False(table.Ambiguous, table.TableKey + ": структура не помечена как неоднозначная");
             }
 
+            // Regression from the real form: «ИЗ НИХ / ПРОШЛЫХ ЛЕТ» appears under «ВСЕГО» and again under
+            // «СТ. 132 ВСЕГО» inside one block. The same own labels must stay two rows, and the key must
+            // carry the parent total.
+            TableModel t2 = model.FindTable("T2");
+            int underTotal = 0;
+            int underStretch = 0;
+            for (int r = 0; r < t2.Rows.Count; r++)
+            {
+                string k = t2.Rows[r].Key;
+                if (k == "БЛОК Б|ВСЕГО|ИЗ НИХ|ПРОШЛЫХ ЛЕТ") underTotal++;
+                if (k == "БЛОК Б|СТ. 132 ВСЕГО|ИЗ НИХ|ПРОШЛЫХ ЛЕТ") underStretch++;
+            }
+            Check.Equal(1, underTotal, "родитель «ВСЕГО» попадает в ключ строки «ИЗ НИХ / ПРОШЛЫХ ЛЕТ»");
+            Check.Equal(1, underStretch, "родитель «СТ. 132 ВСЕГО» попадает в ключ строки «ИЗ НИХ / ПРОШЛЫХ ЛЕТ»");
+
             Check.True(model.Signature.Length == 64, "подпись шаблона — sha256");
             Check.True(model.Tables[0].Role == TableRole.Service, "T1 — служебная шапка");
             Check.True(model.Tables[5].Role == TableRole.Themes, "T6 — раздел 3.2");
@@ -544,6 +559,21 @@ namespace Topr.Tests
             string copyOfA = Path.Combine(folder, "zone-a-copy.docx");
             File.Copy(a, copyOfA);
             string b = MakeReport(folder, "zone-b.docx", SyntheticForm.Constant("3"));
+
+            // The folder scan lists every .docx exactly once (a "*.doc" search pattern also matches
+            // ".docx" on Windows) and skips foreign files and Word lock files.
+            string scanDir = Path.Combine(_root, "dups-scan");
+            if (Directory.Exists(scanDir)) Directory.Delete(scanDir, true);
+            Directory.CreateDirectory(scanDir);
+            foreach (string report in new string[] { a, copyOfA, b })
+            {
+                File.Copy(report, Path.Combine(scanDir, Path.GetFileName(report)), true);
+            }
+            File.WriteAllText(Path.Combine(scanDir, "notes.txt"), "не отчёт");
+            File.WriteAllText(Path.Combine(scanDir, "~$zone-a.docx"), "lock");
+            ReportSet scanned = new ReportSet();
+            scanned.Scan(scanDir, model, null);
+            Check.Equal(3, scanned.Slots.Count, "скан: три .docx, каждый ровно один раз");
 
             ZoneReading ra = ReportReader.Read(a, model, null);
             ZoneReading rb = ReportReader.Read(b, model, null);

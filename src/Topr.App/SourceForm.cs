@@ -97,7 +97,7 @@ namespace Topr.App
                 row.Cells["cRow"].Value = cell.RowDisplay;
                 row.Cells["cColumn"].Value = cell.ColumnDisplay;
                 row.Cells["cValue"].Value = cell.Raw.Length == 0 ? "(пусто)" : cell.Raw;
-                row.Cells["cState"].Value = StateText(cell.State);
+                row.Cells["cState"].Value = CellReading.StateToText(cell.State);
                 row.Cells["cNote"].Value = cell.Note;
 
                 if (!cell.Countable) row.DefaultCellStyle.ForeColor = Color.DimGray;
@@ -152,23 +152,6 @@ namespace Topr.App
             return state == ValueState.Empty || state == ValueState.InvalidText ||
                    state == ValueState.MergeMismatch || state == ValueState.MissingRow ||
                    state == ValueState.Unmapped;
-        }
-
-        private static string StateText(ValueState state)
-        {
-            switch (state)
-            {
-                case ValueState.Number: return "число";
-                case ValueState.Zero: return "явный 0";
-                case ValueState.Empty: return "пусто";
-                case ValueState.StructuralNa: return "структурно н/п";
-                case ValueState.InvalidText: return "не число";
-                case ValueState.MergeMismatch: return "несовпадение объединения";
-                case ValueState.MissingRow: return "нет строки";
-                case ValueState.Unmapped: return "нет позиции в шаблоне";
-                case ValueState.NotReadable: return "не прочитано";
-                default: return state.ToString();
-            }
         }
     }
 }

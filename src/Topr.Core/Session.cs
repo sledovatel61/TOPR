@@ -70,17 +70,16 @@ namespace Topr.Core
             List<string> files = new List<string>();
             try
             {
-                string[] patterns = new string[] { "*.docx", "*.doc", "*.rtf" };
-                for (int p = 0; p < patterns.Length; p++)
+                // One enumeration with an exact extension check. A search pattern such as "*.doc"
+                // also matches "*.docx" on Windows (8.3 short-name rule), which listed every .docx twice.
+                string[] found = Directory.GetFiles(folder);
+                for (int i = 0; i < found.Length; i++)
                 {
-                    string[] found = Directory.GetFiles(folder, patterns[p]);
-                    for (int i = 0; i < found.Length; i++)
-                    {
-                        string name = Path.GetFileName(found[i]);
-                        if (name.StartsWith("~$", StringComparison.Ordinal)) continue;   // Word lock files
-                        if (name.StartsWith("_", StringComparison.Ordinal)) continue;    // our own outputs
-                        files.Add(found[i]);
-                    }
+                    if (!IsReportExtension(Path.GetExtension(found[i]))) continue;
+                    string name = Path.GetFileName(found[i]);
+                    if (name.StartsWith("~$", StringComparison.Ordinal)) continue;   // Word lock files
+                    if (name.StartsWith("_", StringComparison.Ordinal)) continue;    // our own outputs
+                    files.Add(found[i]);
                 }
             }
             catch (Exception ex)
@@ -115,6 +114,15 @@ namespace Topr.Core
             {
                 ScanIssues.Add(Severity.Warning, "no-files", "в папке не найдено ни одного .docx/.doc/.rtf", folder);
             }
+        }
+
+        /// <summary>Report files the scan takes: exact extension, case-insensitive. Old formats are listed so that the reader can explain them.</summary>
+        public static bool IsReportExtension(string extension)
+        {
+            if (string.IsNullOrEmpty(extension)) return false;
+            return string.Equals(extension, ".docx", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(extension, ".doc", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(extension, ".rtf", StringComparison.OrdinalIgnoreCase);
         }
 
         public static void Describe(ZoneSlot slot)
