@@ -1755,7 +1755,9 @@ namespace Topr.Tests
             string folder = Folder("source-loc");
             string template = MakeTemplate(folder);
 
-            // The first numeric table of the blank: a plain value row (no spans or merges) with a value after the label.
+            // The first numeric table of the blank: a row with a labelled first cell (it may span several graphs, as «ВСЕГО»
+            // does) and a plain numeric cell after it. The physical cell number is the position among the row's cells,
+            // whatever the graph span of the label.
             List<TableSpec> blank = SyntheticForm.Build();
             int table = 1;
             int row = -1;
@@ -1763,15 +1765,11 @@ namespace Topr.Tests
             for (int r = 2; r < blank[table].Rows.Count && row < 0; r++)
             {
                 RowSpec candidate = blank[table].Rows[r];
-                bool plain = candidate.Cells.Count >= 2 && !candidate.Cells[0].IsValue;
-                for (int c = 0; c < candidate.Cells.Count; c++)
-                {
-                    if (candidate.Cells[c].Span != 1 || candidate.Cells[c].Merge != null) plain = false;
-                }
-                if (!plain) continue;
+                if (candidate.Cells.Count < 2) continue;
+                if (candidate.Cells[0].IsValue || candidate.Cells[0].Merge != null || candidate.Cells[0].Text.Length == 0) continue;
                 for (int c = 1; c < candidate.Cells.Count && row < 0; c++)
                 {
-                    if (candidate.Cells[c].IsValue)
+                    if (candidate.Cells[c].IsValue && candidate.Cells[c].Span == 1 && candidate.Cells[c].Merge == null)
                     {
                         row = r;
                         col = c;
