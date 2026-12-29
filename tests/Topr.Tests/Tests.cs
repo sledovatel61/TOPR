@@ -85,6 +85,7 @@ namespace Topr.Tests
             Run("19. Полугодия, предустановки и папка по периоду между запусками", TestPeriodsAndFolders);
             Run("20. Числовые ячейки A/B: берётся B, Raw сохраняется", TestPairFormat);
             Run("21. Ключи строк: пробелы и знаки не меняют идентичность, коллизии блокируются", TestCompactKeys);
+            Run("22. Старый .doc: исходный файл не меняется, без Word — понятная ошибка", TestLegacyDoc);
 
             Console.WriteLine();
             Console.WriteLine("Пройдено проверок: " + Check.Passed + ", ошибок: " + Check.Failures.Count);
@@ -1170,6 +1171,43 @@ namespace Topr.Tests
                 if (collide.Issues[i].Code == "row-collision" && collide.Issues[i].Severity == Severity.Error) blocked = true;
             }
             Check.True(blocked, "две строки отчёта на одну строку шаблона блокируют зону (row-collision)");
+        }
+
+        // ---------------------------------------------------------------- 22
+        private static void TestLegacyDoc()
+        {
+            // A file with the real OLE2/CFB signature but no document inside. The source must never be
+            // changed, and whatever Word does with it (absent, or refusing the file), the zone must be blocked
+            // with a readable error and an action, not read as an empty or partial report.
+            string folder = Folder("legacy-doc");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+
+            byte[] bytes = new byte[512];
+            byte[] signature = new byte[] { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 };
+            Array.Copy(signature, bytes, signature.Length);
+            string doc = Path.Combine(folder, "legacy.doc");
+            File.WriteAllBytes(doc, bytes);
+            string before = Hashing.Sha256File(doc);
+
+            string docx;
+            string error;
+            bool ok = LegacyDocConverter.TryConvert(doc, out docx, out error);
+            Check.False(ok, "неподдельный .doc не конвертируется");
+            Check.True(!string.IsNullOrEmpty(error), "причина и действие написаны в тексте ошибки");
+            Check.True(docx == null, "временная копия не создана");
+            Check.Equal(before, Hashing.Sha256File(doc), "исходный .doc не изменён");
+
+            ZoneReading zone = ReportReader.Read(doc, model, null);
+            Check.False(zone.Readable, "зона с .doc без чтения не считается прочитанной");
+            Check.Equal(before, zone.Sha256, "хеш относится к исходному файлу");
+            bool blocked = false;
+            for (int i = 0; i < zone.Issues.Count; i++)
+            {
+                if (zone.Issues[i].Code == "doc-convert" && zone.Issues[i].Severity == Severity.Error) blocked = true;
+            }
+            Check.True(blocked, "ошибка конвертации блокирует зону");
+            Check.Equal(before, Hashing.Sha256File(doc), "исходный .doc не изменён после чтения");
         }
     }
 }

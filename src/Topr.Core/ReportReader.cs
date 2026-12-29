@@ -163,6 +163,56 @@ namespace Topr.Core
     {
         public static ZoneReading Read(string path, TemplateModel template, IDictionary<string, string> rowBindings)
         {
+            if (!IsLegacyDocFile(path)) return ReadPrepared(path, path, template, rowBindings);
+
+            // Legacy .doc: Word saves a temporary .docx copy; the source file is never opened by Word.
+            string docx;
+            string convertError;
+            if (!LegacyDocConverter.TryConvert(path, out docx, out convertError))
+            {
+                ZoneReading failed = new ZoneReading();
+                failed.FilePath = path ?? string.Empty;
+                try { failed.FileName = Path.GetFileName(path); }
+                catch (Exception) { failed.FileName = path; }
+                failed.Sha256 = Hashing.Sha256File(path);
+                failed.Format = FormatProbe.Probe(path);
+                failed.Issues.Add(Severity.Error, "doc-convert", convertError, failed.FileName);
+                return failed;
+            }
+
+            try
+            {
+                ZoneReading converted = ReadPrepared(path, docx, template, rowBindings);
+                converted.Notes.Add("файл .doc прочитан через Word: во временной копии сохранён .docx, исходный файл не изменён");
+                return converted;
+            }
+            finally
+            {
+                LegacyDocConverter.Cleanup(docx);
+            }
+        }
+
+        private static bool IsLegacyDocFile(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            try
+            {
+                if (!File.Exists(path)) return false;
+                return FormatProbe.Probe(path).Kind == FormatKind.LegacyDoc;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Reads a report. <paramref name="path"/> is the file the user sees (hash, name, format);
+        /// <paramref name="readPath"/> is the file whose content is parsed: the same file, or a temporary .docx copy
+        /// of a legacy .doc.
+        /// </summary>
+        private static ZoneReading ReadPrepared(string path, string readPath, TemplateModel template, IDictionary<string, string> rowBindings)
+        {
             ZoneReading zone = new ZoneReading();
             zone.FilePath = path ?? string.Empty;
             try { zone.FileName = Path.GetFileName(path); }
@@ -176,14 +226,15 @@ namespace Topr.Core
             }
 
             zone.Format = FormatProbe.Probe(path);
-            if (!zone.Format.IsWordprocessing)
+            bool converted = !string.Equals(readPath, path, StringComparison.Ordinal);
+            if (!converted && !zone.Format.IsWordprocessing)
             {
                 zone.Issues.Add(Severity.Error, "format", zone.Format.KindText + ". " + zone.Format.Advice, zone.FileName);
                 return zone;
             }
 
             string error;
-            XDocument document = DocxIO.LoadDocument(path, out error);
+            XDocument document = DocxIO.LoadDocument(readPath, out error);
             if (document == null)
             {
                 zone.Issues.Add(Severity.Error, "unreadable", "документ не читается: " + error, zone.FileName);
