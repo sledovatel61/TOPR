@@ -250,8 +250,7 @@ namespace Topr.Core
             string outPath = UniqueOutputPath(request.OutputFolder, baseName);
             string protocolPath = null;
 
-            // An incomplete summary, recognised empty cells (taken as 0), skipped marks and ignored trailers come with a protocol.
-            if (summary.Incomplete || summary.EmptyPositions > 0 || summary.SkippedPositions > 0 || CountIgnored(set) > 0)
+            // Every summary comes with its protocol: the test marker, the diagnostics and the skipped/empty cells live there.
             {
                 protocolPath = UniqueProtocolPath(request.OutputFolder, baseName);
                 string protocolError;

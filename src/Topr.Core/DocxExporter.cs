@@ -86,7 +86,7 @@ namespace Topr.Core
                 return result;
             }
 
-            AddMarker(document, summary.MarkerLine + ". " + summary.Describe());
+            // The test marker and the summary's diagnostics are not written into the Word copy: they go to the protocol (CSV).
 
             result.Issues.Add(Severity.Info, "export-untouched",
                 "служебные строки, шапки и заголовки блоков не изменялись; раздел 3.2 записан строками тем: " +

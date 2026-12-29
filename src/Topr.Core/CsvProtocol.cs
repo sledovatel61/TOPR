@@ -30,6 +30,8 @@ namespace Topr.Core
 
                 sb.AppendLine(Row("MARKER", "", "", "", "", "", "", "", "", "", "", "",
                                   "", "", "", "", "", "", "", summary.MarkerLine));
+                sb.AppendLine(Row("SUMMARY", "", "", "", "", "", "", "", "", "", "",
+                                  "", "", "", "", "", "", "", "", summary.Describe().Replace("\r", " ").Replace("\n", " ")));
                 sb.AppendLine(Row("TEMPLATE", summary.Period, "", "", "", "", "", "", "", "", "",
                                   "", "", "", "", "", "", "", Hashing.Short(summary.TemplateSha, 12),
                                   summary.TemplatePath));

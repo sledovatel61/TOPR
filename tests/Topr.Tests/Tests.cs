@@ -110,6 +110,7 @@ namespace Topr.Tests
             Run("43. Раздел 3.2: объединённый «+» (по горизонтали и по вертикали) блокируется и не дублируется", TestThemesMergedMark);
             Run("44. Раздел 3.2: учебная строка «Например» не переносится вместе с «+»", TestThemesExampleRowSkipped);
             Run("45. Раздел 3.2: в Word перед каждой темой красный «ФИО: » и источник; текст темы и «+» как раньше", TestThemeSourcePrefixRed);
+            Run("46. Word без служебного абзаца «ТЕСТОВЫЙ СВОД»; маркер и сведения — в протоколе", TestNoTestLineInWordCopy);
 
             Console.WriteLine();
             Console.WriteLine("Пройдено проверок: " + Check.Passed + ", ошибок: " + Check.Failures.Count);
@@ -1297,6 +1298,43 @@ namespace Topr.Tests
                 return sb.ToString();
             }
             return string.Empty;
+        }
+
+        // ---------------------------------------------------------------- 46
+        private static void TestNoTestLineInWordCopy()
+        {
+            string folder = Folder("no-word-marker");
+            string inDir = Folder("no-word-marker-in");
+            string template = MakeTemplate(folder);
+            MakeReport(inDir, "Зона 1.docx", SyntheticForm.Constant("2"));
+
+            QuickRunRequest request = new QuickRunRequest();
+            request.TemplatePath = template;
+            request.InputFolder = inDir;
+            request.OutputFolder = Folder("no-word-marker-out");
+            request.PeriodLabel = "I полугодие";
+            QuickRunResult res = QuickRun.Run(request);
+            Check.True(res.Built, "полный свод собран: " + ProblemsText(res));
+            if (!res.Built) return;
+
+            // The Word copy carries no service paragraph.
+            string error;
+            XDocument document = DocxIO.LoadDocument(res.OutputPath, out error);
+            Check.True(document != null, "итог открывается: " + error);
+            if (document == null) return;
+            foreach (XElement t in document.Descendants(DocxIO.W + "t"))
+            {
+                Check.False(t.Value.Contains("ТЕСТОВЫЙ СВОД"), "в Word нет служебной надписи о тестовом своде");
+                Check.False(t.Value.Contains("(пилот"), "в Word нет пилотной надписи");
+            }
+
+            // The protocol keeps the marker and the diagnostics.
+            Check.True(res.ProtocolPath.Length > 0 && File.Exists(res.ProtocolPath), "протокол записан даже для полного свода");
+            if (res.ProtocolPath.Length == 0 || !File.Exists(res.ProtocolPath)) return;
+            string protocol = File.ReadAllText(res.ProtocolPath, Encoding.UTF8);
+            Check.Contains(protocol, "MARKER;", "маркер в протоколе");
+            Check.Contains(protocol, "ТЕСТОВЫЙ СВОД", "тестовый режим указан в протоколе");
+            Check.Contains(protocol, "SUMMARY;", "сведения свода в протоколе");
         }
 
         // ---------------------------------------------------------------- 43
