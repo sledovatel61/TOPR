@@ -94,6 +94,8 @@ namespace Topr.Core
     public sealed class ThemeEntry
     {
         public string Zone = string.Empty;
+        /// <summary>Who the theme comes from, for the red label in the Word copy (see ThemeSource.For).</summary>
+        public string SourceLabel = string.Empty;
         public string Version = string.Empty;
         public string File = string.Empty;
         public string ShaShort = string.Empty;
@@ -226,6 +228,7 @@ namespace Topr.Core
                     entry.Zone = zone.Zone;
                     entry.Version = zone.Version;
                     entry.File = zone.Reading.FileName;
+                    entry.SourceLabel = ThemeSource.For(zone.Reading.FileName, zone.Reading.HeaderSigner);
                     entry.ShaShort = Hashing.Short(zone.Reading.Sha256, 8);
                     entry.Row = theme.Row;
                     entry.Title = theme.Title;

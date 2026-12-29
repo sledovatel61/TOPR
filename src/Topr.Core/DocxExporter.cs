@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 namespace Topr.Core
@@ -308,7 +307,7 @@ namespace Topr.Core
                 List<XElement> cells = new List<XElement>(tr.Elements(DocxIO.W + "tc"));
 
                 SetCellText(cells[titleCell.CellIndex], theme == null ? string.Empty : theme.TitleRaw);
-                if (theme != null) AddSourcePrefix(cells[titleCell.CellIndex], ThemeSourceLabel(theme.File));
+                if (theme != null) AddSourcePrefix(cells[titleCell.CellIndex], theme.SourceLabel);
                 for (int k = 0; k < canon.Columns.Count; k++)
                 {
                     bool marked = theme != null && theme.CategoryKeys.Contains(canon.Columns[k].Key);
@@ -327,46 +326,6 @@ namespace Topr.Core
             }
 
             result.ThemeRows = summary.Themes.Count;
-            return null;
-        }
-
-        // ------------------------------------------------------------------ source of each theme (Word copy only)
-
-        /// <summary>
-        /// The label written in red before a theme in the Word copy. It is the person named in the file name when that
-        /// is recognised without doubt («Фамилия И.О.» or «Фамилия Имя Отчество»); otherwise the file name itself,
-        /// shown as an explicitly marked source «[источник: имя файла]». No name is ever invented.
-        /// </summary>
-        public static string ThemeSourceLabel(string fileName)
-        {
-            string name = Path.GetFileNameWithoutExtension(fileName ?? string.Empty);
-            string person = RecognisePersonInFileName(name);
-            return person ?? "[источник: " + name + "]";
-        }
-
-        // Surname and two initials: «Фамилия И.О.», «Фамилия_И_О» and similar.
-        private static readonly Regex InitialsNamePattern = new Regex(
-            @"(?<![\p{L}])([А-ЯЁ][а-яё]{2,})[\s_\-]+([А-ЯЁ])[\s_\.]*([А-ЯЁ])(?![\p{L}])", RegexOptions.CultureInvariant);
-
-        // Full name: «Фамилия Имя Отчество».
-        private static readonly Regex FullNamePattern = new Regex(
-            @"(?<![\p{L}])([А-ЯЁ][а-яё]{2,})[\s_\-]+([А-ЯЁ][а-яё]{2,})[\s_\-]+([А-ЯЁ][а-яё]{2,})(?![\p{L}])", RegexOptions.CultureInvariant);
-
-        /// <summary>The one person named in the file name, or null when there is none or more than one candidate.</summary>
-        private static string RecognisePersonInFileName(string name)
-        {
-            MatchCollection initials = InitialsNamePattern.Matches(name);
-            MatchCollection full = FullNamePattern.Matches(name);
-            if (initials.Count == 1 && full.Count == 0)
-            {
-                Match m = initials[0];
-                return m.Groups[1].Value + " " + m.Groups[2].Value + "." + m.Groups[3].Value + ".";
-            }
-            if (initials.Count == 0 && full.Count == 1)
-            {
-                Match m = full[0];
-                return m.Groups[1].Value + " " + m.Groups[2].Value + " " + m.Groups[3].Value;
-            }
             return null;
         }
 

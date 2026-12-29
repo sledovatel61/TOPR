@@ -109,6 +109,8 @@ namespace Topr.Core
     {
         public string FilePath = string.Empty;
         public string FileName = string.Empty;
+        /// <summary>The person signed in the report header, or empty (see ThemeSource.HeaderSigner).</summary>
+        public string HeaderSigner = string.Empty;
         public string Sha256 = string.Empty;
         public FormatProbeResult Format;
         public bool Readable;
@@ -304,6 +306,8 @@ namespace Topr.Core
                 zone.Issues.Add(Severity.Error, "unreadable", "документ не читается: " + error, zone.FileName);
                 return zone;
             }
+
+            zone.HeaderSigner = ThemeSource.HeaderSigner(document);
 
             List<GridTable> grids = GridTable.ReadBodyTables(document, out error);
             if (grids == null || grids.Count == 0)

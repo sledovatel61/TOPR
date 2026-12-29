@@ -111,6 +111,7 @@ namespace Topr.Tests
             Run("44. Раздел 3.2: учебная строка «Например» не переносится вместе с «+»", TestThemesExampleRowSkipped);
             Run("45. Раздел 3.2: в Word перед каждой темой красный «ФИО: » и источник; текст темы и «+» как раньше", TestThemeSourcePrefixRed);
             Run("46. Word без служебного абзаца «ТЕСТОВЫЙ СВОД»; маркер и сведения — в протоколе", TestNoTestLineInWordCopy);
+            Run("47. ФИО для общего имени файла — из подписи в шапке; расхождение помечено", TestThemeSourceFromHeader);
 
             Console.WriteLine();
             Console.WriteLine("Пройдено проверок: " + Check.Passed + ", ошибок: " + Check.Failures.Count);
@@ -1208,10 +1209,10 @@ namespace Topr.Tests
         private static void TestThemeSourcePrefixRed()
         {
             // Synthetic names only. A recognised person is taken from the file name, an unrecognised file is named as the source.
-            Check.Equal("Тестов Т.Т.", DocxExporter.ThemeSourceLabel("Тестов Т.Т. Зона 1.docx"), "инициалы из имени файла");
-            Check.Equal("Тестов Тест Тестович", DocxExporter.ThemeSourceLabel("Тестов Тест Тестович.docx"), "полное ФИО из имени файла");
-            Check.Equal("[источник: Зона 1]", DocxExporter.ThemeSourceLabel("Зона 1.docx"), "нет ФИО — имя файла как источник");
-            Check.Equal("[источник: Тестов Т.Т. Иванов И.И.]", DocxExporter.ThemeSourceLabel("Тестов Т.Т. Иванов И.И..docx"), "два кандидата — не угадываем");
+            Check.Equal("Тестов Т.Т.", ThemeSource.For("Тестов Т.Т. Зона 1.docx", ""), "инициалы из имени файла");
+            Check.Equal("Тестов Тест Тестович", ThemeSource.For("Тестов Тест Тестович.docx", ""), "полное ФИО из имени файла");
+            Check.Equal("[источник: Зона 1]", ThemeSource.For("Зона 1.docx", ""), "нет ФИО — имя файла как источник");
+            Check.Equal("[источник: Тестов Т.Т. Иванов И.И.]", ThemeSource.For("Тестов Т.Т. Иванов И.И..docx", ""), "два кандидата — не угадываем");
 
             string folder = Folder("theme-prefix");
             string templatePath = MakeTemplate(folder);
@@ -1348,6 +1349,56 @@ namespace Topr.Tests
             Check.Contains(protocol, "MARKER;", "маркер в протоколе");
             Check.Contains(protocol, "ТЕСТОВЫЙ СВОД", "тестовый режим указан в протоколе");
             Check.Contains(protocol, "SUMMARY;", "сведения свода в протоколе");
+        }
+
+        // ---------------------------------------------------------------- 47
+        private static void TestThemeSourceFromHeader()
+        {
+            // Synthetic names only. A generic file name takes the person from the signed header line.
+            Check.Equal("Тестова Т.Т.", ThemeSource.For("Отчёт.docx", "Тестова Т.Т."), "общее имя файла — ФИО из шапки");
+            Check.Equal("Тестов Т.Т.", ThemeSource.For("Тестов Т.Т. Зона 1.docx", "Тестов Т.Т."), "одинаковое ФИО — имя файла");
+            Check.Equal("Тестов Тест Тестович", ThemeSource.For("Тестов Тест Тестович.docx", "Тестов Т.Т."), "полное ФИО из файла при той же фамилии и инициале");
+            Check.True(ThemeSource.For("Тестов Т.Т. Зона 1.docx", "Иванов И.И.").Contains("не совпадают"), "расхождение помечено, не решено молча");
+            Check.Equal("[источник: Отчёт]", ThemeSource.For("Отчёт.docx", ""), "нет ни имени, ни подписи — файл как источник");
+
+            // The header reader: one signed line gives the person; no line or two people give nothing.
+            Check.Equal("Тестова Т.Т.", ThemeSource.HeaderSigner(HeaderDocument("Сведения о результатах работы за декабрь, капитана юстиции Тестова Т.Т. за 2026 год")), "подпись в шапке распознана");
+            Check.Equal(string.Empty, ThemeSource.HeaderSigner(HeaderDocument("Служебная строка без подписи")), "без строки — пусто");
+            Check.Equal(string.Empty, ThemeSource.HeaderSigner(HeaderDocument("Сведения о результатах работы: капитана юстиции Тестова Т.Т. и капитана юстиции Иванова И.И.")), "два человека — пусто");
+
+            // End to end: the signed line sits in the header, before the first table; the file name is generic.
+            string folder = Folder("theme-header");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+            string[] headers = { "НАЗВАНИЕ ТЕМЫ", "ИНФОРМ. ПИСЬМО", "ОБЗОР", "МЕТОД. РЕКОМЕНДАЦИИ" };
+            string report = MakeReportWithThemes(folder, "Отчёт.docx", headers, new string[][] { new string[] { "ТЕМА 1", "+", "", "" } });
+
+            string error;
+            XDocument document = DocxIO.LoadDocument(report, out error);
+            Check.True(document != null, "отчёт открывается: " + error);
+            if (document == null) return;
+            XElement body = document.Root.Element(DocxIO.W + "body");
+            XElement firstTable = body.Element(DocxIO.W + "tbl");
+            firstTable.AddBeforeSelf(new XElement(DocxIO.W + "p", new XElement(DocxIO.W + "r", new XElement(DocxIO.W + "t",
+                "Сведения о результатах работы за декабрь 2026 года, капитана юстиции Тестова Т.Т."))));
+            string withHeader = Path.Combine(folder, "Отчёт с шапкой.docx");
+            Check.True(DocxIO.SaveAsNewDocument(report, document, withHeader, out error), "вариант с шапкой сохранён: " + error);
+
+            ZoneReading reading = ReportReader.Read(withHeader, model, null);
+            Check.Equal("Тестова Т.Т.", reading.HeaderSigner, "ФИО прочитано из шапки отчёта");
+            List<AcceptedZone> zones = new List<AcceptedZone>();
+            zones.Add(Accept("01", "v1", reading));
+            PilotSummary summary = SummaryEngine.Build(model, zones, "II полугодие");
+            Check.Equal(1, summary.Themes.Count, "одна тема");
+            Check.Equal("Тестова Т.Т.", summary.Themes[0].SourceLabel, "метка темы — ФИО из шапки");
+        }
+
+        private static XDocument HeaderDocument(string paragraphText)
+        {
+            XNamespace w = DocxIO.W;
+            return new XDocument(new XElement(w + "document", new XElement(w + "body",
+                new XElement(w + "p", new XElement(w + "r", new XElement(w + "t", paragraphText))),
+                new XElement(w + "tbl"))));
         }
 
         // ---------------------------------------------------------------- 43
