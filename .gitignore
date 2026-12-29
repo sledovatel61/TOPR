@@ -1,0 +1,25 @@
+# Build output
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.userprefs
+
+# Generated artefacts (exports, protocols, temp)
+out/
+artifacts/
+*.log
+
+# NEVER commit Word sources / real materials / Drive copies / tokens.
+# The pilot creates its own synthetic DOCX files at test run time instead.
+*.docx
+*.docm
+*.doc
+*.rtf
+_drive/
+drive/
+*.token
+*.secret
+secrets/
+private/

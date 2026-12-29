@@ -1,0 +1,143 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+
+namespace Topr.Core
+{
+    /// <summary>
+    /// Optional human/Excel readable protocol. One file, one record type per line, semicolon
+    /// separated (Russian Excel default), UTF-8 with BOM. Every value is escaped so that text
+    /// from a document can never turn into a formula.
+    /// </summary>
+    public static class CsvProtocol
+    {
+        public const char Delimiter = ';';
+
+        public static bool Write(string path, PilotSummary summary, ReportSet set, out string error)
+        {
+            error = null;
+            try
+            {
+                StringBuilder sb = new StringBuilder();
+                sb.AppendLine(string.Join(Delimiter.ToString(), new string[]
+                {
+                    "record", "period", "zone", "version", "table", "block", "row", "column",
+                    "state", "raw", "value", "sum", "included", "zeros", "empties", "na",
+                    "isolated", "file", "sha8", "note"
+                }));
+
+                sb.AppendLine(Row("MARKER", "", "", "", "", "", "", "", "", "", "", "",
+                                  "", "", "", "", "", "", "", summary.MarkerLine));
+                sb.AppendLine(Row("TEMPLATE", summary.Period, "", "", "", "", "", "", "", "", "",
+                                  "", "", "", "", "", "", "", Hashing.Short(summary.TemplateSha, 12),
+                                  summary.TemplatePath));
+
+                for (int i = 0; i < set.Slots.Count; i++)
+                {
+                    ZoneSlot slot = set.Slots[i];
+                    sb.AppendLine(Row("ZONE", summary.Period, slot.Zone, slot.Version, "", "", "", "",
+                                      slot.Accepted ? "принят" : "не принят", "", "",
+                                      "", "", "", "", "", "",
+                                      slot.FileName, Hashing.Short(slot.Sha256, 8), slot.StatusText));
+                }
+
+                for (int i = 0; i < summary.Fields.Count; i++)
+                {
+                    FieldAggregate f = summary.Fields[i];
+                    if (!f.HasSum && f.StructuralNa) continue; // pure structural positions are summarised below
+                    sb.AppendLine(Row("FIELD", summary.Period, "", "", f.TableKey, f.Block, f.RowDisplay,
+                                      f.ColumnDisplay, f.StructuralNa ? "структурно неприменимо" : "счётное",
+                                      "", "", f.Sum.ToString(CultureInfo.InvariantCulture),
+                                      f.Included.ToString(CultureInfo.InvariantCulture),
+                                      f.Zeros.ToString(CultureInfo.InvariantCulture),
+                                      f.Empties.ToString(CultureInfo.InvariantCulture),
+                                      f.Na.ToString(CultureInfo.InvariantCulture),
+                                      f.Isolated.ToString(CultureInfo.InvariantCulture),
+                                      "", "", f.NaReason));
+                }
+
+                for (int z = 0; z < summary.Zones.Count; z++)
+                {
+                    AcceptedZone zone = summary.Zones[z];
+                    if (zone.Reading == null) continue;
+
+                    for (int t = 0; t < zone.Reading.Themes.Count; t++)
+                    {
+                        ThemeRowReading theme = zone.Reading.Themes[t];
+                        StringBuilder flags = new StringBuilder();
+                        for (int k = 0; k < theme.FlagKeys.Count; k++)
+                        {
+                            if (k > 0) flags.Append(' ');
+                            flags.Append(theme.FlagKeys[k]).Append('=').Append(theme.FlagValues[k]);
+                        }
+                        sb.AppendLine(Row("THEME", summary.Period, zone.Zone, zone.Version, "T6", "", theme.Title,
+                                          flags.ToString(), "не сводится", "", "", "", "", "", "", "", "",
+                                          zone.Reading.FileName, Hashing.Short(zone.Reading.Sha256, 8),
+                                          "раздел 3.2 автоматически не сводится"));
+                    }
+                }
+
+                List<Issue> all = new List<Issue>();
+                for (int i = 0; i < summary.Issues.Count; i++) all.Add(summary.Issues[i]);
+                for (int i = 0; i < set.ScanIssues.Count; i++) all.Add(set.ScanIssues[i]);
+                for (int s = 0; s < set.Slots.Count; s++)
+                {
+                    ZoneReading r = set.Slots[s].Reading;
+                    if (r == null) continue;
+                    for (int i = 0; i < r.Issues.Count; i++) all.Add(r.Issues[i]);
+                }
+
+                for (int i = 0; i < all.Count; i++)
+                {
+                    Issue issue = all[i];
+                    sb.AppendLine(Row("ISSUE", summary.Period, "", "", "", "", "", "", issue.Severity.ToString(),
+                                      "", "", "", "", "", "", "", "", "", "", issue.Code + " " +
+                                      issue.Message + (issue.Where.Length > 0 ? " @" + issue.Where : string.Empty)));
+                }
+
+                File.WriteAllText(path, sb.ToString(), new UTF8Encoding(true));
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.GetType().Name + ": " + ex.Message;
+                return false;
+            }
+        }
+
+        private static string Row(params string[] fields)
+        {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < fields.Length; i++)
+            {
+                if (i > 0) sb.Append(Delimiter);
+                sb.Append(Escape(fields[i]));
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>Quotes, removes CR/LF and neutralises spreadsheet formula injection.</summary>
+        public static string Escape(string value)
+        {
+            string v = value ?? string.Empty;
+            v = v.Replace('\r', ' ').Replace('\n', ' ');
+
+            if (v.Length > 0)
+            {
+                char first = v[0];
+                if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t')
+                {
+                    v = "'" + v;
+                }
+            }
+
+            if (v.IndexOf(Delimiter) >= 0 || v.IndexOf('"') >= 0)
+            {
+                v = "\"" + v.Replace("\"", "\"\"") + "\"";
+            }
+            return v;
+        }
+    }
+}

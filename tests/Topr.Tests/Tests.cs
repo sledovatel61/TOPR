@@ -1,0 +1,867 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Text;
+using Topr.Core;
+
+namespace Topr.Tests
+{
+    public static class Check
+    {
+        public static int Passed;
+        public static readonly List<string> Failures = new List<string>();
+
+        public static void True(bool condition, string message)
+        {
+            if (condition) { Passed++; return; }
+            Failures.Add(message);
+            Console.WriteLine("    FAIL: " + message);
+        }
+
+        public static void False(bool condition, string message)
+        {
+            True(!condition, message);
+        }
+
+        public static void Equal(long expected, long actual, string message)
+        {
+            True(expected == actual, message + " (ожидалось " + expected + ", получено " + actual + ")");
+        }
+
+        public static void Equal(string expected, string actual, string message)
+        {
+            True(string.Equals(expected, actual, StringComparison.Ordinal),
+                 message + " (ожидалось «" + expected + "», получено «" + actual + "»)");
+        }
+
+        public static void Contains(string haystack, string needle, string message)
+        {
+            bool ok = haystack != null && haystack.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0;
+            True(ok, message + " (не найдено «" + needle + "» в тексте длиной " +
+                     (haystack == null ? 0 : haystack.Length) + ")");
+        }
+
+        public static void NoThrow(string what, Action action)
+        {
+            try { action(); Passed++; }
+            catch (Exception ex) { Failures.Add(what + ": исключение " + ex.GetType().Name + ": " + ex.Message); Console.WriteLine("    FAIL: " + what + ": " + ex.Message); }
+        }
+    }
+
+    public static class Program
+    {
+        private static string _root;
+
+        public static int Main(string[] args)
+        {
+            Console.OutputEncoding = Encoding.UTF8;
+            _root = Path.Combine(Path.GetTempPath(), "topr-pilot-tests-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(_root);
+
+            Console.WriteLine("TOPR pilot: synthetic test suite");
+            Console.WriteLine("Временная папка: " + _root);
+            Console.WriteLine("Реальных бланков не используется: все DOCX генерируются в коде.");
+            Console.WriteLine();
+
+            Run("1. Структура шаблона (6 таблиц / 4 числовых, ключи уникальны)", TestTemplateStructure);
+            Run("2. Два отчёта с разными числами -> тестовая сумма", TestTwoReportsSum);
+            Run("3. Повторные «ВСЕГО» в разных блоках", TestRepeatedTotals);
+            Run("4. Объединённые ячейки не суммируются", TestMergedCells);
+            Run("5. Явный 0 / пусто / не число", TestZeroEmptyInvalid);
+            Run("6. Перестановка колонок (обратный порядок данных)", TestColumnPermutation);
+            Run("7. Чужая таблица в документе", TestForeignTable);
+            Run("8. Обратное чтение итогового DOCX", TestRoundTrip);
+            Run("9. Экспорт не затирает исходники", TestExportNeverOverwrites);
+            Run("10. Дубли по хешу и две редакции одной зоны", TestDuplicatesAndEditions);
+            Run("11. Повреждённые документы", TestCorruptDocuments);
+            Run("12. XXE / DTD во входном XML", TestXxeRefused);
+            Run("13. Настоящий .doc 97-2003 (без имитации поддержки)", TestLegacyDoc);
+            Run("14. Строгий разбор чисел", TestStrictNumbers);
+            Run("15. Раздел 3.2 не сводится", TestThemesNotSummed);
+            Run("16. Неопознанная строка: изоляция и разрешение привязкой", TestRowBindingResolution);
+            Run("17. CSV-протокол и защита от формул", TestCsvProtocol);
+
+            Console.WriteLine();
+            Console.WriteLine("Пройдено проверок: " + Check.Passed + ", ошибок: " + Check.Failures.Count);
+            if (Check.Failures.Count > 0)
+            {
+                Console.WriteLine("ОШИБКИ:");
+                for (int i = 0; i < Check.Failures.Count; i++) Console.WriteLine("  - " + Check.Failures[i]);
+                return 1;
+            }
+
+            try { Directory.Delete(_root, true); }
+            catch (Exception) { /* temp folder, safe to leave */ }
+            Console.WriteLine("ВСЁ ЗЕЛЁНОЕ.");
+            return 0;
+        }
+
+        private static void Run(string name, Action test)
+        {
+            Console.WriteLine("== " + name);
+            int before = Check.Failures.Count;
+            try
+            {
+                test();
+            }
+            catch (Exception ex)
+            {
+                Check.Failures.Add(name + ": исключение " + ex.GetType().Name + ": " + ex.Message);
+                Console.WriteLine("    FAIL: исключение " + ex.GetType().Name + ": " + ex.Message);
+            }
+            Console.WriteLine(Check.Failures.Count == before ? "   ok" : "   есть ошибки");
+        }
+
+        private static string Folder(string name)
+        {
+            string path = Path.Combine(_root, name);
+            Directory.CreateDirectory(path);
+            return path;
+        }
+
+        private static string MakeTemplate(string folder)
+        {
+            string path = Path.Combine(folder, "template.docx");
+            SyntheticDocx.Save(path, "Синтетический бланк", SyntheticForm.Build(), SyntheticForm.Constant("0"));
+            return path;
+        }
+
+        private static string MakeReport(string folder, string name, Func<int, int, int, string> values)
+        {
+            string path = Path.Combine(folder, name);
+            SyntheticDocx.Save(path, "Синтетический бланк", SyntheticForm.Build(), values);
+            return path;
+        }
+
+        private static AcceptedZone Accept(string zone, string version, ZoneReading reading)
+        {
+            AcceptedZone az = new AcceptedZone();
+            az.Zone = zone;
+            az.Version = version;
+            az.FilePath = reading.FilePath;
+            az.Reading = reading;
+            return az;
+        }
+
+        // ---------------------------------------------------------------- 1
+        private static void TestTemplateStructure()
+        {
+            string folder = Folder("tpl");
+            string path = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(path);
+
+            Check.True(model.IsValid, "шаблон должен быть валиден: " + Issue.FormatAll(model.Issues));
+            Check.Equal(6, model.Tables.Count, "шесть таблиц в body");
+            Check.Equal(4, model.NumericTables.Count, "четыре числовых таблицы");
+            Check.Equal(11, model.FindTable("T2").Columns.Count, "T2: 11 колонок");
+            Check.Equal(8, model.FindTable("T3").Columns.Count, "T3: 8 колонок");
+            Check.Equal(8, model.FindTable("T4").Columns.Count, "T4: 8 колонок");
+            Check.Equal(26, model.FindTable("T5").Columns.Count, "T5: 26 колонок (транспонированная)");
+            Check.Equal(9, model.FindTable("T2").Rows.Count, "T2: 9 строк данных");
+            Check.Equal(3, model.ThemesTable.Columns.Count, "T6: три колонки «+»");
+            Check.Equal(SyntheticForm.ValuePositionsExpected, model.SummablePositionCount, "счётных позиций");
+            Check.Equal(SyntheticForm.PositionsExpected, model.LogicalPositionCount, "всего логических позиций");
+            Check.Equal(SyntheticForm.NaPositionsExpected,
+                        model.LogicalPositionCount - model.SummablePositionCount, "структурно объединённых позиций");
+
+            // No duplicate row keys anywhere: repeated "ВСЕГО" must be distinguishable.
+            for (int t = 0; t < model.Tables.Count; t++)
+            {
+                TableModel table = model.Tables[t];
+                List<string> seen = new List<string>();
+                bool dup = false;
+                for (int r = 0; r < table.Rows.Count; r++)
+                {
+                    if (seen.Contains(table.Rows[r].Key)) dup = true;
+                    seen.Add(table.Rows[r].Key);
+                }
+                Check.False(dup, table.TableKey + ": ключи строк уникальны");
+                Check.False(table.Ambiguous, table.TableKey + ": структура не помечена как неоднозначная");
+            }
+
+            Check.True(model.Signature.Length == 64, "подпись шаблона — sha256");
+            Check.True(model.Tables[0].Role == TableRole.Service, "T1 — служебная шапка");
+            Check.True(model.Tables[5].Role == TableRole.Themes, "T6 — раздел 3.2");
+        }
+
+        // ---------------------------------------------------------------- 2
+        private static void TestTwoReportsSum()
+        {
+            string folder = Folder("two");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+            Check.True(model.IsValid, "шаблон валиден");
+
+            string a = MakeReport(folder, "zone-a.docx", SyntheticForm.Constant("2"));
+            string b = MakeReport(folder, "zone-b.docx", SyntheticForm.Constant("3"));
+
+            ZoneReading ra = ReportReader.Read(a, model, null);
+            ZoneReading rb = ReportReader.Read(b, model, null);
+            Check.True(ra.Readable && rb.Readable, "оба отчёта прочитаны");
+            Check.True(ra.StructureComplete, "структура первого отчёта полная: " + Issue.FormatAll(ra.Issues));
+            Check.Equal(0, ra.IsolatedCount, "первый отчёт без изолированных позиций");
+
+            List<AcceptedZone> zones = new List<AcceptedZone>();
+            zones.Add(Accept("01", "v1", ra));
+            zones.Add(Accept("02", "v1", rb));
+
+            PilotSummary summary = SummaryEngine.Build(model, zones, "2025-Q4");
+            Check.Equal(0, summary.Issues.CountOf(Severity.Error), "свод без ошибок");
+            Check.Equal(SyntheticForm.ValuePositionsExpected, summary.SummablePositions, "счётных позиций в своде");
+            Check.Contains(summary.MarkerLine, "ТЕСТОВЫЙ", "свод помечен как тестовый");
+            Check.False(PilotSummary.AdditivityApproved, "карта аддитивности не утверждена");
+
+            int checkedFields = 0;
+            for (int i = 0; i < summary.Fields.Count; i++)
+            {
+                FieldAggregate f = summary.Fields[i];
+                if (f.StructuralNa) continue;
+                Check.Equal(5, f.Sum, "поле " + f.FieldKey + " = 2 + 3");
+                Check.Equal(2, f.Included, "поле " + f.FieldKey + ": учтено 2 зоны");
+                checkedFields++;
+            }
+            Check.Equal(SyntheticForm.ValuePositionsExpected, checkedFields, "проверены все счётные поля");
+        }
+
+        // ---------------------------------------------------------------- 3
+        private static void TestRepeatedTotals()
+        {
+            string folder = Folder("totals");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+
+            string report = MakeReport(folder, "zone.docx", SyntheticForm.Ordinal());
+            ZoneReading reading = ReportReader.Read(report, model, null);
+
+            List<AcceptedZone> zones = new List<AcceptedZone>();
+            zones.Add(Accept("01", "v1", reading));
+            PilotSummary summary = SummaryEngine.Build(model, zones, "2025-Q4");
+
+            List<FieldAggregate> totals = new List<FieldAggregate>();
+            for (int i = 0; i < summary.Fields.Count; i++)
+            {
+                FieldAggregate f = summary.Fields[i];
+                if (f.TableKey == "T2" && f.ColumnKey == "C01" && f.RowDisplay == "ВСЕГО") totals.Add(f);
+            }
+            Check.Equal(2, totals.Count, "в T2 два «ВСЕГО» в разных блоках — это два разных поля");
+            Check.True(totals.Count == 2 && totals[0].RowKey != totals[1].RowKey, "ключи двух «ВСЕГО» различаются");
+            Check.True(totals.Count == 2 && totals[0].Block != totals[1].Block, "«ВСЕГО» относятся к разным блокам");
+            if (totals.Count == 2)
+            {
+                Check.Equal(1, totals[0].Sum, "первое «ВСЕГО»: C01 = 1");
+                Check.Equal(1, totals[1].Sum, "второе «ВСЕГО»: C01 = 1");
+            }
+        }
+
+        // ---------------------------------------------------------------- 4
+        private static void TestMergedCells()
+        {
+            string folder = Folder("merge");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+
+            string report = MakeReport(folder, "zone.docx", SyntheticForm.Constant("9"));
+            ZoneReading reading = ReportReader.Read(report, model, null);
+
+            int naReadings = 0;
+            for (int i = 0; i < reading.Cells.Count; i++)
+            {
+                if (reading.Cells[i].State == ValueState.StructuralNa) naReadings++;
+            }
+            Check.True(naReadings > 0, "в отчёте есть структурно объединённые ячейки");
+            Check.Equal(0, reading.CountOf(ValueState.MergeMismatch), "объединения совпадают с шаблоном");
+
+            List<AcceptedZone> zones = new List<AcceptedZone>();
+            zones.Add(Accept("01", "v1", reading));
+            PilotSummary summary = SummaryEngine.Build(model, zones, "2025-Q4");
+
+            int naFields = 0;
+            for (int i = 0; i < summary.Fields.Count; i++)
+            {
+                FieldAggregate f = summary.Fields[i];
+                if (!f.StructuralNa) continue;
+                naFields++;
+                Check.Equal(0, f.Sum, "объединённая позиция не суммируется: " + f.FieldKey);
+                Check.Equal(0, f.Included, "объединённая позиция не учитывается: " + f.FieldKey);
+            }
+            Check.True(naFields > 0, "в своде есть структурно неприменимые поля");
+            Check.Equal(SyntheticForm.NaPositionsExpected, summary.NaPositions, "позиций внутри объединений");
+            Check.Equal(SyntheticForm.ValuePositionsExpected, summary.SummablePositions, "счётных позиций");
+        }
+
+        // ---------------------------------------------------------------- 5
+        private static void TestZeroEmptyInvalid()
+        {
+            string folder = Folder("states");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+
+            Func<int, int, int, string> values = delegate (int t, int r, int o)
+            {
+                if (o == 0) return "";
+                if (o == 1) return "0";
+                if (o == 2) return "abc";
+                if (o == 3) return "-3";
+                if (o == 4) return "5,0";
+                return "7";
+            };
+
+            string report = MakeReport(folder, "zone.docx", values);
+            ZoneReading reading = ReportReader.Read(report, model, null);
+            Check.True(reading.Readable, "отчёт прочитан");
+
+            TableModel t2 = model.FindTable("T2");
+            RowModel total = null;
+            for (int i = 0; i < t2.Rows.Count; i++)
+            {
+                if (t2.Rows[i].DisplayPath == "ВСЕГО") { total = t2.Rows[i]; break; }
+            }
+            Check.True(total != null, "строка «ВСЕГО» найдена");
+
+            CellModel c1 = FindColumnCell(model, total, "C01");
+            CellModel c2 = FindColumnCell(model, total, "C02");
+            CellModel c3 = FindColumnCell(model, total, "C03");
+            CellModel c4 = FindColumnCell(model, total, "C04");
+            CellModel c5 = FindColumnCell(model, total, "C05");
+            CellModel c6 = FindColumnCell(model, total, "C06");
+
+            Check.True(c1 != null && c2 != null && c3 != null, "позиции C01..C06 найдены");
+            if (c1 == null || c2 == null || c3 == null || c4 == null || c5 == null || c6 == null) return;
+
+            Check.True(reading.FindReading(c1.FieldKey).State == ValueState.Empty, "C01: пусто, а не 0");
+            Check.True(reading.FindReading(c2.FieldKey).State == ValueState.Zero, "C02: явный 0");
+            Check.True(reading.FindReading(c3.FieldKey).State == ValueState.InvalidText, "C03: текст изолирован");
+            Check.True(reading.FindReading(c4.FieldKey).State == ValueState.InvalidText, "C04: отрицательное изолировано");
+            Check.True(reading.FindReading(c5.FieldKey).State == ValueState.InvalidText, "C05: «5,0» изолировано");
+            Check.True(reading.FindReading(c6.FieldKey).State == ValueState.Number, "C06: обычное число");
+            Check.Equal(7, reading.FindReading(c6.FieldKey).Number, "C06 = 7");
+
+            List<AcceptedZone> zones = new List<AcceptedZone>();
+            zones.Add(Accept("01", "v1", reading));
+            PilotSummary summary = SummaryEngine.Build(model, zones, "2025-Q4");
+
+            FieldAggregate f1 = FindField(summary, c1.FieldKey);
+            FieldAggregate f2 = FindField(summary, c2.FieldKey);
+            FieldAggregate f3 = FindField(summary, c3.FieldKey);
+            Check.True(f1 != null && f2 != null && f3 != null, "поля свода найдены");
+            if (f1 == null || f2 == null || f3 == null) return;
+
+            Check.Equal(0, f1.Sum, "пустая ячейка не даёт 0 в сумме");
+            Check.Equal(0, f1.Included, "пустая ячейка не учитывается");
+            Check.Equal(1, f1.Empties, "пустая ячейка учтена как «пусто»");
+
+            Check.Equal(0, f2.Sum, "явный 0 даёт 0");
+            Check.Equal(1, f2.Included, "явный 0 учитывается как значение");
+            Check.Equal(1, f2.Zeros, "явный 0 учтён как 0");
+
+            Check.Equal(0, f3.Sum, "текст не суммируется");
+            Check.Equal(0, f3.Included, "текст не учитывается");
+            Check.Equal(1, f3.Isolated, "текст изолирован");
+        }
+
+        private static CellModel FindColumnCell(TemplateModel model, RowModel row, string columnKey)
+        {
+            if (row == null) return null;
+            for (int i = 0; i < row.Cells.Count; i++)
+            {
+                if (row.Cells[i].ColumnKey == columnKey) return row.Cells[i];
+            }
+            return null;
+        }
+
+        private static FieldAggregate FindField(PilotSummary summary, string fieldKey)
+        {
+            for (int i = 0; i < summary.Fields.Count; i++)
+            {
+                if (summary.Fields[i].FieldKey == fieldKey) return summary.Fields[i];
+            }
+            return null;
+        }
+
+        // ---------------------------------------------------------------- 6
+        private static void TestColumnPermutation()
+        {
+            string folder = Folder("perm");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+
+            string normal = MakeReport(folder, "normal.docx", SyntheticForm.Ordinal());
+
+            // Column order changed: the labels of D01 and D08 are swapped in the header, while the
+            // numbers stay in their physical cells. Values must follow the labels.
+            List<TableSpec> reversed = SyntheticForm.Build();
+            SyntheticForm.SwapHeaderCells(reversed, 2, 1, 8); // T3: header cells 1..8 are D01..D08
+            string permutedPath = Path.Combine(folder, "permuted.docx");
+            SyntheticDocx.Save(permutedPath, "Синтетический бланк", reversed, SyntheticForm.Ordinal());
+
+            ZoneReading rn = ReportReader.Read(normal, model, null);
+            ZoneReading rp = ReportReader.Read(permutedPath, model, null);
+            Check.True(rn.Readable && rp.Readable, "оба отчёта прочитаны");
+            Check.Equal(0, rp.CountOf(ValueState.MergeMismatch), "перестановка не ломает объединения");
+
+            TableModel t3 = model.FindTable("T3");
+            RowModel row = null;
+            for (int i = 0; i < t3.Rows.Count; i++)
+            {
+                if (t3.Rows[i].DisplayPath == "ВСЕГО" && t3.BlockOrder.Count > 0 && t3.Rows[i].Block == t3.BlockOrder[0])
+                {
+                    row = t3.Rows[i];
+                    break;
+                }
+            }
+            Check.True(row != null, "строка «ВСЕГО» первого блока T3 найдена");
+            if (row == null) return;
+
+            CellModel d1 = FindColumnCell(model, row, "D01");
+            CellModel d8 = FindColumnCell(model, row, "D08");
+            Check.True(d1 != null && d8 != null, "колонки D01 и D08 найдены");
+
+            Check.Equal(1, rn.FindReading(d1.FieldKey).Number, "обычный файл: D01 = 1");
+            Check.Equal(8, rn.FindReading(d8.FieldKey).Number, "обычный файл: D08 = 8");
+            Check.Equal(8, rp.FindReading(d1.FieldKey).Number, "переставленный файл: D01 = 8 (по подписи, не по индексу)");
+            Check.Equal(1, rp.FindReading(d8.FieldKey).Number, "переставленный файл: D08 = 1 (по подписи, не по индексу)");
+        }
+
+        // ---------------------------------------------------------------- 7
+        private static void TestForeignTable()
+        {
+            string folder = Folder("foreign");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+
+            List<TableSpec> spec = SyntheticForm.Build();
+            SyntheticForm.AddForeignTable(spec);
+            string reportPath = Path.Combine(folder, "foreign.docx");
+            SyntheticDocx.Save(reportPath, "Синтетический бланк", spec, SyntheticForm.Constant("4"));
+
+            ZoneReading reading = ReportReader.Read(reportPath, model, null);
+            Check.True(reading.Readable, "отчёт с чужой таблицей читается");
+            Check.Equal(4, reading.TablesMatched, "все четыре числовые таблицы найдены");
+
+            bool foreignReported = false;
+            for (int i = 0; i < reading.Issues.Count; i++)
+            {
+                if (reading.Issues[i].Code == "foreign-table") foreignReported = true;
+            }
+            Check.True(foreignReported, "чужая таблица отмечена");
+
+            List<AcceptedZone> zones = new List<AcceptedZone>();
+            zones.Add(Accept("01", "v1", reading));
+            PilotSummary summary = SummaryEngine.Build(model, zones, "2025-Q4");
+            Check.Equal(SyntheticForm.ValuePositionsExpected, summary.SummablePositions, "чужая таблица не добавила позиций");
+
+            int withData = 0;
+            for (int i = 0; i < summary.Fields.Count; i++) if (summary.Fields[i].HasSum) withData++;
+            Check.Equal(SyntheticForm.ValuePositionsExpected, withData, "считаются только позиции своей таблицы");
+        }
+
+        // ---------------------------------------------------------------- 8
+        private static void TestRoundTrip()
+        {
+            string folder = Folder("roundtrip");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+
+            string a = MakeReport(folder, "zone-a.docx", SyntheticForm.Constant("2"));
+            string b = MakeReport(folder, "zone-b.docx", SyntheticForm.Constant("5"));
+            ZoneReading ra = ReportReader.Read(a, model, null);
+            ZoneReading rb = ReportReader.Read(b, model, null);
+
+            List<AcceptedZone> zones = new List<AcceptedZone>();
+            zones.Add(Accept("01", "v1", ra));
+            zones.Add(Accept("02", "v1", rb));
+            PilotSummary summary = SummaryEngine.Build(model, zones, "2025-Q4");
+
+            string templateHashBefore = Hashing.Sha256File(templatePath);
+            string outPath = Path.Combine(Folder("roundtrip-out"), "summary.docx");
+            ExportResult export = DocxExporter.ExportSummary(templatePath, summary, outPath);
+            Check.True(export.Ok, "экспорт выполнен: " + export.Error);
+            Check.True(export.Written > 0, "записано значений: " + export.Written);
+            Check.True(File.Exists(outPath), "итоговый файл создан");
+            Check.Equal(templateHashBefore, Hashing.Sha256File(templatePath), "шаблон не изменён");
+
+            // Re-read the exported document through the very same reader.
+            ZoneReading back = ReportReader.Read(outPath, model, null);
+            Check.True(back.Readable, "итоговый DOCX читается обратно");
+
+            int compared = 0;
+            for (int i = 0; i < summary.Fields.Count; i++)
+            {
+                FieldAggregate f = summary.Fields[i];
+                if (!f.HasSum) continue;
+                CellReading r = back.FindReading(f.FieldKey);
+                Check.True(r != null, "обратное чтение: позиция найдена " + f.FieldKey);
+                if (r == null) continue;
+                Check.True(r.Countable, "обратное чтение: значение числовое " + f.FieldKey);
+                Check.Equal(f.Sum, r.Number, "обратное чтение совпало: " + f.FieldKey);
+                compared++;
+            }
+            Check.Equal(SyntheticForm.ValuePositionsExpected, compared, "сверены все счётные позиции");
+
+            // Positions without data must stay untouched in the output (no invented zeros).
+            Check.Equal(0, back.CountOf(ValueState.InvalidText), "в итоговом файле нет нечисловых данных");
+        }
+
+        // ---------------------------------------------------------------- 9
+        private static void TestExportNeverOverwrites()
+        {
+            string folder = Folder("overwrite");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+            string a = MakeReport(folder, "zone-a.docx", SyntheticForm.Constant("1"));
+            ZoneReading ra = ReportReader.Read(a, model, null);
+
+            List<AcceptedZone> zones = new List<AcceptedZone>();
+            zones.Add(Accept("01", "v1", ra));
+            PilotSummary summary = SummaryEngine.Build(model, zones, "2025-Q4");
+
+            string templateHashBefore = Hashing.Sha256File(templatePath);
+            ExportResult toTemplate = DocxExporter.ExportSummary(templatePath, summary, templatePath);
+            Check.False(toTemplate.Ok, "экспорт поверх шаблона запрещён");
+
+            string reportHashBefore = Hashing.Sha256File(a);
+            List<string> sources = new List<string>();
+            sources.Add(a);
+            ExportResult toReport = DocxExporter.ExportSummary(templatePath, summary, a, sources);
+            Check.False(toReport.Ok, "экспорт поверх отчёта запрещён");
+            Check.Equal(reportHashBefore, Hashing.Sha256File(a), "отчёт не пострадал");
+
+            string outPath = Path.Combine(Folder("overwrite-out"), "summary.docx");
+            ExportResult ok = DocxExporter.ExportSummary(templatePath, summary, outPath);
+            Check.True(ok.Ok, "экспорт в новый файл разрешён: " + ok.Error);
+            Check.Equal(templateHashBefore, Hashing.Sha256File(templatePath), "шаблон после экспорта не изменён");
+        }
+
+        // ---------------------------------------------------------------- 10
+        private static void TestDuplicatesAndEditions()
+        {
+            string folder = Folder("dups");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+
+            string a = MakeReport(folder, "zone-a.docx", SyntheticForm.Constant("2"));
+            string copyOfA = Path.Combine(folder, "zone-a-copy.docx");
+            File.Copy(a, copyOfA);
+            string b = MakeReport(folder, "zone-b.docx", SyntheticForm.Constant("3"));
+
+            ZoneReading ra = ReportReader.Read(a, model, null);
+            ZoneReading rb = ReportReader.Read(b, model, null);
+            ZoneReading rc = ReportReader.Read(copyOfA, model, null);
+
+            ReportSet set = new ReportSet();
+
+            ZoneSlot sa = new ZoneSlot();
+            sa.FilePath = a; sa.FileName = "zone-a.docx"; sa.Sha256 = Hashing.Sha256File(a);
+            sa.Reading = ra; sa.Zone = "01"; sa.Version = "v1"; sa.Accepted = true;
+            ReportSet.Describe(sa);
+            set.Slots.Add(sa);
+
+            ZoneSlot sc = new ZoneSlot();
+            sc.FilePath = copyOfA; sc.FileName = "zone-a-copy.docx"; sc.Sha256 = Hashing.Sha256File(copyOfA);
+            sc.Reading = rc; sc.Zone = "02"; sc.Version = "v1"; sc.Accepted = true;
+            ReportSet.Describe(sc);
+            set.Slots.Add(sc);
+
+            ZoneSlot sb = new ZoneSlot();
+            sb.FilePath = b; sb.FileName = "zone-b.docx"; sb.Sha256 = Hashing.Sha256File(b);
+            sb.Reading = rb; sb.Zone = "01"; sb.Version = "v2"; sb.Accepted = false;
+            ReportSet.Describe(sb);
+            set.Slots.Add(sb);
+
+            ValidationResult v1 = set.Validate();
+            bool hiddenDup = false;
+            bool twoEditions = false;
+            for (int i = 0; i < v1.Issues.Count; i++)
+            {
+                if (v1.Issues[i].Code == "hidden-duplicate-accepted") hiddenDup = true;
+                if (v1.Issues[i].Code == "zone-two-editions") twoEditions = true;
+            }
+            Check.True(hiddenDup, "скрытый повтор, принятый как две зоны, — ошибка");
+            Check.False(v1.CanBuild, "свод блокируется до разрешения повтора");
+            Check.True(twoEditions, "две редакции одной зоны отмечены");
+
+            // Operator resolves: one copy is a duplicate, the other zone keeps its own file.
+            sc.Accepted = false;
+            ValidationResult v2 = set.Validate();
+            Check.Equal(0, v2.Issues.CountOf(Severity.Error), "после снятия повтора ошибок нет");
+            Check.True(v2.CanBuild, "свод можно строить");
+            Check.Equal(1, v2.Accepted.Count, "принята одна зона");
+
+            // Now accept the second edition of zone 01 as well -> conflict must block.
+            sb.Accepted = true;
+            ValidationResult v3 = set.Validate();
+            bool conflict = false;
+            for (int i = 0; i < v3.Issues.Count; i++) if (v3.Issues[i].Code == "zone-conflict") conflict = true;
+            Check.True(conflict, "две принятые редакции одной зоны — конфликт");
+            Check.False(v3.CanBuild, "свод заблокирован до выбора одной редакции");
+        }
+
+        // ---------------------------------------------------------------- 11
+        private static void TestCorruptDocuments()
+        {
+            string folder = Folder("corrupt");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+
+            string garbage = Path.Combine(folder, "garbage.docx");
+            File.WriteAllBytes(garbage, new byte[] { 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 });
+
+            byte[] templateBytes = File.ReadAllBytes(templatePath);
+            string truncated = Path.Combine(folder, "truncated.docx");
+            File.WriteAllBytes(truncated, Sub(templateBytes, templateBytes.Length / 3));
+
+            string empty = Path.Combine(folder, "empty.docx");
+            File.WriteAllBytes(empty, new byte[0]);
+
+            string[] paths = new string[] { garbage, truncated, empty };
+            for (int i = 0; i < paths.Length; i++)
+            {
+                string p = paths[i];
+                Check.NoThrow("проба формата не падает: " + Path.GetFileName(p), delegate
+                {
+                    FormatProbeResult probe = FormatProbe.Probe(p);
+                    Check.False(probe.IsWordprocessing, Path.GetFileName(p) + ": не считается DOCX");
+                });
+
+                ZoneReading reading = ReportReader.Read(p, model, null);
+                Check.False(reading.Readable, Path.GetFileName(p) + ": не читается");
+                Check.True(reading.Issues.Count > 0, Path.GetFileName(p) + ": причина указана");
+            }
+
+            Check.NoThrow("шаблон из мусора не падает", delegate
+            {
+                TemplateModel bad = TemplateExtractor.Extract(garbage);
+                Check.False(bad.IsValid, "мусор не признан шаблоном");
+            });
+        }
+
+        private static byte[] Sub(byte[] source, int length)
+        {
+            byte[] result = new byte[length];
+            Array.Copy(source, result, length);
+            return result;
+        }
+
+        // ---------------------------------------------------------------- 12
+        private static void TestXxeRefused()
+        {
+            string folder = Folder("xxe");
+            string secret = Path.Combine(folder, "secret.txt");
+            File.WriteAllText(secret, "SECRET-CONTENT-MUST-NOT-APPEAR");
+
+            string documentXml =
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" +
+                "<!DOCTYPE w:document [ <!ENTITY xxe SYSTEM \"file:///" + secret.Replace("\\", "/") + "\"> ]>" +
+                "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">" +
+                "<w:body><w:p><w:r><w:t>&xxe;</w:t></w:r></w:p></w:body></w:document>";
+
+            string path = Path.Combine(folder, "xxe.docx");
+            WriteRawDocx(path, documentXml);
+
+            string error;
+            System.Xml.Linq.XDocument doc = DocxIO.LoadDocument(path, out error);
+            Check.True(doc == null, "документ с DTD не загружается");
+            Check.True(error != null && error.Length > 0, "причина отказа указана: " + error);
+
+            TemplateModel model = TemplateExtractor.Extract(path);
+            Check.False(model.IsValid, "документ с DTD не признан шаблоном");
+
+            ZoneReading reading = ReportReader.Read(path, model, null);
+            Check.False(reading.Readable, "документ с DTD не читается как отчёт");
+            bool leaked = false;
+            if (error != null && error.IndexOf("SECRET", StringComparison.Ordinal) >= 0) leaked = true;
+            Check.False(leaked, "содержимое внешней сущности не попалo в сообщения");
+        }
+
+        private static void WriteRawDocx(string path, string documentXml)
+        {
+            using (FileStream fs = new FileStream(path, FileMode.Create, FileAccess.Write))
+            using (ZipArchive zip = new ZipArchive(fs, ZipArchiveMode.Create))
+            {
+                AddEntry(zip, "[Content_Types].xml",
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
+                    "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">" +
+                    "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>" +
+                    "<Default Extension=\"xml\" ContentType=\"application/xml\"/>" +
+                    "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>" +
+                    "</Types>");
+                AddEntry(zip, "_rels/.rels",
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
+                    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">" +
+                    "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>" +
+                    "</Relationships>");
+                AddEntry(zip, "word/document.xml", documentXml);
+            }
+        }
+
+        private static void AddEntry(ZipArchive zip, string name, string content)
+        {
+            ZipArchiveEntry entry = zip.CreateEntry(name, CompressionLevel.Optimal);
+            using (Stream s = entry.Open())
+            {
+                byte[] bytes = new UTF8Encoding(false).GetBytes(content);
+                s.Write(bytes, 0, bytes.Length);
+            }
+        }
+
+        // ---------------------------------------------------------------- 13
+        private static void TestLegacyDoc()
+        {
+            string folder = Folder("legacy");
+            string path = Path.Combine(folder, "old.doc");
+            byte[] cfb = new byte[512];
+            cfb[0] = 0xD0; cfb[1] = 0xCF; cfb[2] = 0x11; cfb[3] = 0xE0;
+            cfb[4] = 0xA1; cfb[5] = 0xB1; cfb[6] = 0x1A; cfb[7] = 0xE1;
+            File.WriteAllBytes(path, cfb);
+
+            FormatProbeResult probe = FormatProbe.Probe(path);
+            Check.True(probe.Kind == FormatKind.LegacyDoc, "настоящий .doc опознан по содержимому");
+            Check.False(probe.IsWordprocessing, "поддержка .doc не имитируется");
+            Check.Contains(probe.Advice, ".docx", "подсказка про пересохранение в .docx");
+
+            string rtf = Path.Combine(folder, "fake.doc");
+            File.WriteAllText(rtf, "{\\rtf1\\ansi test}");
+            Check.True(FormatProbe.Probe(rtf).Kind == FormatKind.Rtf, "RTF под видом .doc опознан");
+
+            string templateFolder = Folder("legacy-tpl");
+            string templatePath = MakeTemplate(templateFolder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+            ZoneReading reading = ReportReader.Read(path, model, null);
+            Check.False(reading.Readable, ".doc не читается как отчёт");
+            Check.True(reading.Issues.Count > 0, "причина и совет показаны пользователю");
+        }
+
+        // ---------------------------------------------------------------- 14
+        private static void TestStrictNumbers()
+        {
+            long value;
+            Check.True(TextNorm.TryParseCount("0", out value) && value == 0, "0 — число");
+            Check.True(TextNorm.TryParseCount(" 12 ", out value) && value == 12, "пробелы вокруг допустимы");
+            Check.True(TextNorm.TryParseCount("007", out value) && value == 7, "ведущие нули допустимы");
+            Check.True(TextNorm.TryParseCount("123456789", out value), "9 цифр допустимы");
+
+            string[] bad = new string[] { "-1", "+5", "5,0", "5.0", "1 000", "1'000", "abc", "5 чел", "", "1234567890", "٣" };
+            for (int i = 0; i < bad.Length; i++)
+            {
+                Check.False(TextNorm.TryParseCount(bad[i], out value), "«" + bad[i] + "» — не число для пилота");
+            }
+        }
+
+        // ---------------------------------------------------------------- 15
+        private static void TestThemesNotSummed()
+        {
+            string folder = Folder("themes");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+
+            string report = MakeReport(folder, "zone.docx", SyntheticForm.Constant("1"));
+            ZoneReading reading = ReportReader.Read(report, model, null);
+            Check.True(reading.Themes.Count > 0, "раздел 3.2 прочитан как список (" + reading.Themes.Count + " стр.)");
+
+            List<AcceptedZone> zones = new List<AcceptedZone>();
+            zones.Add(Accept("01", "v1", reading));
+            PilotSummary summary = SummaryEngine.Build(model, zones, "2025-Q4");
+
+            int themeFields = 0;
+            for (int i = 0; i < summary.Fields.Count; i++)
+            {
+                if (summary.Fields[i].TableKey == "T6") themeFields++;
+            }
+            Check.Equal(0, themeFields, "раздел 3.2 не попадает в свод");
+            Check.Equal(SyntheticForm.ValuePositionsExpected, summary.SummablePositions, "состав счётных позиций не изменился");
+
+            bool noted = false;
+            for (int i = 0; i < reading.Notes.Count; i++)
+            {
+                if (reading.Notes[i].IndexOf("3.2", StringComparison.Ordinal) >= 0) noted = true;
+            }
+            Check.True(noted, "в интерфейсных пометках сказано, что 3.2 не сводится");
+        }
+
+        // ---------------------------------------------------------------- 16
+        private static void TestRowBindingResolution()
+        {
+            string folder = Folder("binding");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+
+            List<TableSpec> spec = SyntheticForm.Build();
+            SyntheticForm.RenameRow(spec, 2, 3, 1, "ПУНКТ 1 ПЕРЕИМЕНОВАН"); // T3, row with "С УЧАСТИЕМ"
+            string reportPath = Path.Combine(folder, "renamed.docx");
+            SyntheticDocx.Save(reportPath, "Синтетический бланк", spec, SyntheticForm.Constant("6"));
+
+            ZoneReading broken = ReportReader.Read(reportPath, model, null);
+            Check.True(broken.Readable, "файл с переименованной строкой читается");
+            Check.True(broken.UnmatchedRows.Count > 0, "неопознанная строка попала в карантин");
+            Check.False(broken.StructureComplete, "структура помечена как неполная");
+            Check.True(broken.CountOf(ValueState.MissingRow) > 0, "каноническая строка помечена как отсутствующая");
+            Check.Equal(0, broken.CountOf(ValueState.InvalidText), "числа при этом корректны");
+
+            string reportKey = null;
+            foreach (KeyValuePair<string, string> kv in broken.UnmatchedRows) reportKey = kv.Key;
+            Check.True(reportKey != null, "ключ неопознанной строки получен");
+
+            RowModel canonical = null;
+            for (int i = 0; i < model.FindTable("T3").Rows.Count; i++)
+            {
+                RowModel r = model.FindTable("T3").Rows[i];
+                if (r.Block == "НАПРАВЛЕНИЕ 1" && r.DisplayPath.IndexOf("С УЧАСТИЕМ", StringComparison.Ordinal) >= 0) canonical = r;
+            }
+            Check.True(canonical != null, "каноническая строка для привязки найдена");
+
+            Dictionary<string, string> bindings = new Dictionary<string, string>();
+            bindings[reportKey] = canonical.Key;
+
+            ZoneReading fixedZone = ReportReader.Read(reportPath, model, bindings);
+            Check.Equal(0, fixedZone.UnmatchedRows.Count, "после привязки неопознанных строк нет");
+            Check.Equal(0, fixedZone.CountOf(ValueState.MissingRow), "после привязки нет отсутствующих строк");
+
+            CellModel cell = FindColumnCell(model, canonical, "D01");
+            Check.True(cell != null, "позиция D01 привязанной строки найдена");
+            if (cell != null)
+            {
+                CellReading r = fixedZone.FindReading(cell.FieldKey);
+                Check.True(r != null && r.Countable, "значение привязанной строки посчитано");
+                if (r != null && r.Countable) Check.Equal(6, r.Number, "значение привязанной строки = 6");
+            }
+        }
+
+        // ---------------------------------------------------------------- 17
+        private static void TestCsvProtocol()
+        {
+            string folder = Folder("csv");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+
+            string a = MakeReport(folder, "zone-a.docx", SyntheticForm.Constant("2"));
+            ZoneReading ra = ReportReader.Read(a, model, null);
+
+            ReportSet set = new ReportSet();
+            ZoneSlot slot = new ZoneSlot();
+            slot.FilePath = a; slot.FileName = "zone-a.docx"; slot.Sha256 = ra.Sha256;
+            slot.Reading = ra; slot.Zone = "01"; slot.Version = "v1"; slot.Accepted = true;
+            ReportSet.Describe(slot);
+            set.Slots.Add(slot);
+
+            List<AcceptedZone> zones = new List<AcceptedZone>();
+            zones.Add(Accept("01", "v1", ra));
+            PilotSummary summary = SummaryEngine.Build(model, zones, "2025-Q4");
+
+            string csvPath = Path.Combine(Folder("csv-out"), "protocol.csv");
+            string error;
+            bool ok = CsvProtocol.Write(csvPath, summary, set, out error);
+            Check.True(ok, "CSV записан: " + error);
+            Check.True(File.Exists(csvPath), "файл CSV существует");
+
+            string text = File.ReadAllText(csvPath, Encoding.UTF8);
+            Check.Contains(text, "MARKER", "есть строка-маркер");
+            Check.Contains(text, "ТЕСТОВЫЙ", "в протоколе явно указан тестовый режим");
+            Check.Contains(text, "FIELD", "есть строки полей");
+            Check.Contains(text, "THEME", "есть строки раздела 3.2");
+
+            Check.Equal("'=cmd", CsvProtocol.Escape("=cmd"), "формула нейтрализована");
+            Check.Equal("\"a;b\"", CsvProtocol.Escape("a;b"), "разделитель экранирован");
+        }
+    }
+}
