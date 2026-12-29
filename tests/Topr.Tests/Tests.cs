@@ -1359,6 +1359,13 @@ namespace Topr.Tests
             Check.Equal("Тестов Т.Т.", ThemeSource.For("Тестов Т.Т. Зона 1.docx", "Тестов Т.Т."), "одинаковое ФИО — имя файла");
             Check.Equal("Тестов Тест Тестович", ThemeSource.For("Тестов Тест Тестович.docx", "Тестов Т.Т."), "полное ФИО из файла при той же фамилии и инициале");
             Check.True(ThemeSource.For("Тестов Т.Т. Зона 1.docx", "Иванов И.И.").Contains("не совпадают"), "расхождение помечено, не решено молча");
+            // Typical case difference of a surname in one pair: the file form wins when the pair is confirmed.
+            Check.Equal("Тестов А.А.", ThemeSource.For("Тестов А.А. Зона 1.docx", "Тестова А.А."), "падеж фамилии: пара подтверждена, приоритет у имени файла");
+            Check.Equal("Тестов А.Б.", ThemeSource.For("Тестов А.Б. Зона 1.docx", "Тестова А.Б."), "падеж фамилии при двух совпавших инициалах");
+            // Strict initials: a different first or second initial is a conflict, and both forms are kept.
+            Check.True(ThemeSource.For("Тестов А.А. Зона 1.docx", "Тестова Б.А.").Contains("не совпадают"), "другой первый инициал — конфликт");
+            Check.True(ThemeSource.For("Тестов А.Б. Зона 1.docx", "Тестова А.В.").Contains("не совпадают"), "другой второй инициал — конфликт");
+            Check.True(ThemeSource.For("Иванов А.А. Зона 1.docx", "Тестова А.А.").Contains("не совпадают"), "другая фамилия — конфликт");
             Check.Equal("[источник: Отчёт]", ThemeSource.For("Отчёт.docx", ""), "нет ни имени, ни подписи — файл как источник");
 
             // The header reader: one signed line gives the person; no line or two people give nothing.

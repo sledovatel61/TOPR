@@ -110,20 +110,48 @@ namespace Topr.Core
             return null;
         }
 
-        // Same surname and the same first initial: «Тестов Т.Т.» and «Тестов Тест Тестович» are the same person.
+        // The same person: both initials are equal, and the surname is equal or differs only by the typical
+        // genitive ending «-а» of a masculine surname on «-ов/-ев/-ёв/-ин/-ын» («Тестов» and «Тестова»).
+        // Anything else is not the same person; the label then keeps both forms.
         private static bool SamePerson(string a, string b)
         {
             string[] pa = Parts(a);
             string[] pb = Parts(b);
-            return string.Equals(pa[0], pb[0], StringComparison.OrdinalIgnoreCase)
-                && string.Equals(pa[1], pb[1], StringComparison.OrdinalIgnoreCase);
+            if (pa == null || pb == null) return false;
+            return SurnamesAgree(pa[0], pb[0])
+                && string.Equals(pa[1], pb[1], StringComparison.Ordinal)
+                && string.Equals(pa[2], pb[2], StringComparison.Ordinal);
         }
 
+        private static bool SurnamesAgree(string a, string b)
+        {
+            if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return true;
+            string shorter = a.Length <= b.Length ? a : b;
+            string longer = a.Length <= b.Length ? b : a;
+            if (longer.Length != shorter.Length + 1) return false;
+            if (!longer.EndsWith("а", StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.Equals(longer.Substring(0, shorter.Length), shorter, StringComparison.OrdinalIgnoreCase)) return false;
+            string stem = shorter.ToLowerInvariant();
+            return stem.EndsWith("ов", StringComparison.Ordinal) || stem.EndsWith("ев", StringComparison.Ordinal)
+                || stem.EndsWith("ёв", StringComparison.Ordinal) || stem.EndsWith("ин", StringComparison.Ordinal)
+                || stem.EndsWith("ын", StringComparison.Ordinal);
+        }
+
+        // [surname, first initial, second initial]; null when there are not two initials.
         private static string[] Parts(string fio)
         {
             string[] words = fio.Split(' ');
-            string initial = words.Length > 1 && words[1].Length > 0 ? words[1].Substring(0, 1) : string.Empty;
-            return new string[] { words[0], initial };
+            if (words.Length < 2 || words[0].Length == 0) return null;
+            StringBuilder letters = new StringBuilder();
+            for (int i = 1; i < words.Length; i++)
+            {
+                foreach (char c in words[i])
+                {
+                    if (c >= 'А' && c <= 'Я' || c == 'Ё') letters.Append(c);
+                }
+            }
+            if (letters.Length < 2) return null;
+            return new string[] { words[0], letters[0].ToString(), letters[1].ToString() };
         }
     }
 }
