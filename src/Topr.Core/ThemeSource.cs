@@ -46,9 +46,10 @@ namespace Topr.Core
         }
 
         /// <summary>
-        /// The person signed in the header: body paragraphs before the first table, the line containing
-        /// «Сведения о результатах работы» and «юстиции Фамилия И.О.». Empty when there is no such line,
-        /// or when the header names more than one person.
+        /// The person signed in the header: the line containing «Сведения о результатах работы» and
+        /// «юстиции Фамилия И.О.», read from the body paragraphs before the second table, that is from the text
+        /// before the first table and from the paragraphs inside the first (service) table. Empty when there is no
+        /// such line, or when the header names more than one person.
         /// </summary>
         public static string HeaderSigner(XDocument document)
         {
@@ -57,21 +58,31 @@ namespace Topr.Core
             if (body == null) return string.Empty;
 
             HashSet<string> found = new HashSet<string>(StringComparer.Ordinal);
-            string only = null;
+            int tables = 0;
             foreach (XElement child in body.Elements())
             {
-                if (child.Name == DocxIO.W + "tbl") break;
-                if (child.Name != DocxIO.W + "p") continue;
-
-                string text = ParagraphText(child);
-                if (text.IndexOf(HeaderLineMarker, StringComparison.OrdinalIgnoreCase) < 0) continue;
-                foreach (Match m in HeaderSignerPattern.Matches(text))
+                if (child.Name == DocxIO.W + "tbl")
                 {
-                    only = m.Groups[1].Value + " " + m.Groups[2].Value + "." + m.Groups[3].Value + ".";
-                    found.Add(only);
+                    tables++;
+                    if (tables > 1) break;   // the second table and later are not the header
+                    foreach (XElement p in child.Descendants(DocxIO.W + "p")) AddSigners(p, found);
+                    continue;
                 }
+                if (child.Name == DocxIO.W + "p") AddSigners(child, found);
             }
-            return found.Count == 1 ? only : string.Empty;
+            if (found.Count != 1) return string.Empty;
+            foreach (string person in found) return person;
+            return string.Empty;
+        }
+
+        private static void AddSigners(XElement paragraph, HashSet<string> found)
+        {
+            string text = ParagraphText(paragraph);
+            if (text.IndexOf(HeaderLineMarker, StringComparison.OrdinalIgnoreCase) < 0) return;
+            foreach (Match m in HeaderSignerPattern.Matches(text))
+            {
+                found.Add(m.Groups[1].Value + " " + m.Groups[2].Value + "." + m.Groups[3].Value + ".");
+            }
         }
 
         private static string ParagraphText(XElement paragraph)

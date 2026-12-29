@@ -1366,6 +1366,12 @@ namespace Topr.Tests
             Check.Equal(string.Empty, ThemeSource.HeaderSigner(HeaderDocument("Служебная строка без подписи")), "без строки — пусто");
             Check.Equal(string.Empty, ThemeSource.HeaderSigner(HeaderDocument("Сведения о результатах работы: капитана юстиции Тестова Т.Т. и капитана юстиции Иванова И.И.")), "два человека — пусто");
 
+            // The signed line inside the first (service) table is read; the same line in the second table is not.
+            string signed = "Сведения о результатах работы за декабрь 2026 года, капитана юстиции Тестова Т.Т.";
+            Check.Equal("Тестова Т.Т.", ThemeSource.HeaderSigner(ServiceTableDoc(signed, "Служебная строка")), "подпись внутри первой служебной таблицы распознана");
+            Check.Equal(string.Empty, ThemeSource.HeaderSigner(ServiceTableDoc("Служебная строка", signed)), "подпись во второй таблице не читается");
+            Check.Equal(string.Empty, ThemeSource.HeaderSigner(ServiceTableDoc(signed + " и капитана юстиции Иванова И.И.", "")), "два человека в первой таблице — пусто");
+
             // End to end: the signed line sits in the header, before the first table; the file name is generic.
             string folder = Folder("theme-header");
             string templatePath = MakeTemplate(folder);
@@ -1379,8 +1385,14 @@ namespace Topr.Tests
             if (document == null) return;
             XElement body = document.Root.Element(DocxIO.W + "body");
             XElement firstTable = body.Element(DocxIO.W + "tbl");
-            firstTable.AddBeforeSelf(new XElement(DocxIO.W + "p", new XElement(DocxIO.W + "r", new XElement(DocxIO.W + "t",
-                "Сведения о результатах работы за декабрь 2026 года, капитана юстиции Тестова Т.Т."))));
+            // The signed line sits inside the first (service) table, as in the real reports.
+            XElement signerParagraph = new XElement(DocxIO.W + "p", new XElement(DocxIO.W + "r", new XElement(DocxIO.W + "t",
+                "Сведения о результатах работы за декабрь 2026 года, капитана юстиции Тестова Т.Т.")));
+            foreach (XElement cell in firstTable.Descendants(DocxIO.W + "tc"))
+            {
+                cell.Add(signerParagraph);
+                break;
+            }
             string withHeader = Path.Combine(folder, "Отчёт с шапкой.docx");
             Check.True(DocxIO.SaveAsNewDocument(report, document, withHeader, out error), "вариант с шапкой сохранён: " + error);
 
@@ -1391,6 +1403,20 @@ namespace Topr.Tests
             PilotSummary summary = SummaryEngine.Build(model, zones, "II полугодие");
             Check.Equal(1, summary.Themes.Count, "одна тема");
             Check.Equal("Тестова Т.Т.", summary.Themes[0].SourceLabel, "метка темы — ФИО из шапки");
+        }
+
+        // Body: the first table with one cell, then a second table with one cell.
+        private static XDocument ServiceTableDoc(string firstCellText, string secondCellText)
+        {
+            XNamespace w = DocxIO.W;
+            return new XDocument(new XElement(w + "document", new XElement(w + "body",
+                OneCellTableXml(w, firstCellText), OneCellTableXml(w, secondCellText))));
+        }
+
+        private static XElement OneCellTableXml(XNamespace w, string text)
+        {
+            return new XElement(w + "tbl", new XElement(w + "tr", new XElement(w + "tc",
+                new XElement(w + "p", new XElement(w + "r", new XElement(w + "t", text))))));
         }
 
         private static XDocument HeaderDocument(string paragraphText)
