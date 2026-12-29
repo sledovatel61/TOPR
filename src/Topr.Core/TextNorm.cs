@@ -64,14 +64,72 @@ namespace Topr.Core
         }
 
         /// <summary>
-        /// Identifier form of a label: cleaned and upper-cased. '|' is reserved as the path
-        /// separator and is replaced inside labels, so a label can never forge a path.
+        /// Identifier form of a label, used only for matching rows and columns between the template
+        /// and a report. Deterministic, never fuzzy:
+        /// • all whitespace (including no-break and doubled spaces) is removed: «Всег о» = «Всего»;
+        /// • punctuation is removed: «в т.ч.» = «в т.ч» = «В Т.Ч»; «из них:» = «из них»;
+        /// • a separator between two digits is kept as «-»: «105-107», «105 - 107», «105–107» are one key;
+        ///   digits that are not separated by punctuation stay as they are, so «ст. 105» and «ст. 107» differ;
+        /// • letters are compared case-insensitively, «ё» equals «е», invisible characters are dropped.
+        /// Latin look-alikes are NOT folded into Cyrillic: that would be guessing. A label that becomes empty
+        /// (pure punctuation) is treated as an empty label cell. Duplicate keys are detected by the callers.
+        /// '|' is the path separator; it is punctuation, so it can never appear in a key.
         /// </summary>
         public static string Key(string value)
         {
-            string cleaned = Clean(value).ToUpperInvariant();
-            if (cleaned.IndexOf('|') < 0) return cleaned;
-            return cleaned.Replace('|', '/');
+            string cleaned = Clean(value);
+            if (cleaned.Length == 0) return string.Empty;
+
+            string s = cleaned.Normalize(NormalizationForm.FormKC).ToUpperInvariant();
+            StringBuilder sb = new StringBuilder(s.Length);
+            int i = 0;
+            while (i < s.Length)
+            {
+                char c = s[i];
+                if (IsInvisible(c)) { i++; continue; }
+                if (char.IsLetterOrDigit(c))
+                {
+                    sb.Append(c);
+                    i++;
+                    continue;
+                }
+
+                // A run of separators: spaces, punctuation, invisible characters.
+                int j = i;
+                bool hasPunctuation = false;
+                while (j < s.Length && !char.IsLetterOrDigit(s[j]))
+                {
+                    if (!IsInvisible(s[j]) && !char.IsWhiteSpace(s[j])) hasPunctuation = true;
+                    j++;
+                }
+
+                char prev = sb.Length > 0 ? sb[sb.Length - 1] : '\0';
+                char next = j < s.Length ? s[j] : '\0';
+                if (hasPunctuation && IsAsciiDigit(prev) && IsAsciiDigit(next)) sb.Append('-');
+                i = j;
+            }
+            return sb.ToString();
+        }
+
+        private static bool IsAsciiDigit(char c)
+        {
+            return c >= '0' && c <= '9';
+        }
+
+        private static bool IsInvisible(char c)
+        {
+            switch (c)
+            {
+                case '\u00AD': // soft hyphen
+                case '\u200B': // zero-width space
+                case '\u200C':
+                case '\u200D':
+                case '\u2060':
+                case '\uFEFF':
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         /// <summary>

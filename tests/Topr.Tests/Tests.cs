@@ -84,6 +84,7 @@ namespace Topr.Tests
             Run("18. Простой сценарий: аргументы, блокировки, свод в новый файл", TestQuickRun);
             Run("19. Полугодия, предустановки и папка по периоду между запусками", TestPeriodsAndFolders);
             Run("20. Числовые ячейки A/B: берётся B, Raw сохраняется", TestPairFormat);
+            Run("21. Ключи строк: пробелы и знаки не меняют идентичность, коллизии блокируются", TestCompactKeys);
 
             Console.WriteLine();
             Console.WriteLine("Пройдено проверок: " + Check.Passed + ", ошибок: " + Check.Failures.Count);
@@ -192,8 +193,8 @@ namespace Topr.Tests
             for (int r = 0; r < t2.Rows.Count; r++)
             {
                 string k = t2.Rows[r].Key;
-                if (k == "БЛОК Б|ВСЕГО|ИЗ НИХ|ПРОШЛЫХ ЛЕТ") underTotal++;
-                if (k == "БЛОК Б|СТ. 132 ВСЕГО|ИЗ НИХ|ПРОШЛЫХ ЛЕТ") underStretch++;
+                if (k == "БЛОКБ|ВСЕГО|ИЗНИХ|ПРОШЛЫХЛЕТ") underTotal++;
+                if (k == "БЛОКБ|СТ132ВСЕГО|ИЗНИХ|ПРОШЛЫХЛЕТ") underStretch++;
             }
             Check.Equal(1, underTotal, "родитель «ВСЕГО» попадает в ключ строки «ИЗ НИХ / ПРОШЛЫХ ЛЕТ»");
             Check.Equal(1, underStretch, "родитель «СТ. 132 ВСЕГО» попадает в ключ строки «ИЗ НИХ / ПРОШЛЫХ ЛЕТ»");
@@ -1121,6 +1122,54 @@ namespace Topr.Tests
 
             Check.Equal("'=cmd", CsvProtocol.Escape("=cmd"), "формула нейтрализована");
             Check.Equal("\"a;b\"", CsvProtocol.Escape("a;b"), "разделитель экранирован");
+        }
+
+        // ---------------------------------------------------------------- 21
+        private static void TestCompactKeys()
+        {
+            // Rules of TextNorm.Key: spaces, punctuation and case do not change identity; digits do.
+            Check.True(TextNorm.Key("Всего(ст.ст. 105-107 УК РФ)") == TextNorm.Key("Всег о( ст.ст . 105-107 УК РФ)"),
+                       "«Всего(ст.ст. 105-107 УК РФ)» и разорванный вариант дают один ключ");
+            Check.True(TextNorm.Key("Назн. судебн. эксп.-з") == TextNorm.Key("НАЗН . СУДЕБН ЭКСП -З"),
+                       "точки и пробелы в «Назн. судебн. эксп.-з» не меняют ключ");
+            Check.True(TextNorm.Key("105-107") == TextNorm.Key("105 \u2013 107"),
+                       "тире и пробелы вокруг диапазона 105-107 не меняют ключ");
+            Check.True(TextNorm.Key("ст. 105") != TextNorm.Key("ст. 107"),
+                       "смысловые цифры сохраняются: ст. 105 и ст. 107 — разные ключи");
+            Check.True(TextNorm.Key("из них:") == TextNorm.Key("ИЗ НИХ"), "маркер «из них» с двоеточием и без — один ключ");
+            Check.True(TextNorm.Key("в т.ч.") == TextNorm.Key("В Т.Ч"), "маркер «в т.ч.» в любом написании — один ключ");
+            Check.True(TextNorm.Key("ё") == TextNorm.Key("Е"), "ё и е совпадают");
+            Check.True(TextNorm.Key("   ") == string.Empty, "пустая подпись даёт пустой ключ");
+            Check.True(TextNorm.Key("А|Б").IndexOf('|') < 0, "разделитель пути не попадает в ключ");
+            // Latin look-alikes are not folded into Cyrillic: no guessing.
+            Check.True(TextNorm.Key("ВСЕГО") != TextNorm.Key("BCEГО"), "латиница не приравнивается к кириллице");
+
+            string folder = Folder("compact");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+
+            // Same identity with other spacing and punctuation: recognised without any binding.
+            List<TableSpec> variant = SyntheticForm.Build();
+            SyntheticForm.RenameRow(variant, 2, 3, 1, "с  участи ем .");   // T3, «С УЧАСТИЕМ»
+            string variantPath = Path.Combine(folder, "variant.docx");
+            SyntheticDocx.Save(variantPath, "Синтетический бланк", variant, SyntheticForm.Constant("6"));
+            ZoneReading same = ReportReader.Read(variantPath, model, null);
+            Check.True(same.Readable, "файл с другим написанием подписи читается");
+            Check.Equal(0, same.UnmatchedRows.Count, "другое написание опознано без привязки");
+            Check.Equal(0, same.CountOf(ValueState.MissingRow), "строка шаблона не помечена как отсутствующая");
+
+            // Two report rows that resolve to ONE template row must block the zone, never be dropped silently.
+            List<TableSpec> clash = SyntheticForm.Build();
+            clash[2].Rows.Insert(4, SyntheticDocx.R(SyntheticDocx.D("", 1, "cont"), SyntheticDocx.C("С УЧАСТИЕМ", 2)));
+            string clashPath = Path.Combine(folder, "clash.docx");
+            SyntheticDocx.Save(clashPath, "Синтетический бланк", clash, SyntheticForm.Constant("6"));
+            ZoneReading collide = ReportReader.Read(clashPath, model, null);
+            bool blocked = false;
+            for (int i = 0; i < collide.Issues.Count; i++)
+            {
+                if (collide.Issues[i].Code == "row-collision" && collide.Issues[i].Severity == Severity.Error) blocked = true;
+            }
+            Check.True(blocked, "две строки отчёта на одну строку шаблона блокируют зону (row-collision)");
         }
     }
 }

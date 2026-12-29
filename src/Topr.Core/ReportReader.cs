@@ -458,7 +458,15 @@ namespace Topr.Core
                     continue;
                 }
 
-                if (matched.ContainsKey(canonRow.Key)) continue;
+                if (matched.ContainsKey(canonRow.Key))
+                {
+                    // Two report rows resolve to one template row (labels that differ only by spaces or
+                    // punctuation, or a repeated label). Neither may be dropped silently: block the zone.
+                    zone.Issues.Add(Severity.Error, "row-collision",
+                        canon.TableKey + ": две строки отчёта совпадают с одной строкой шаблона «" +
+                        shape.DisplayPath + "» — нельзя однозначно сопоставить", zone.FileName);
+                    continue;
+                }
                 matched[canonRow.Key] = canonRow;
 
                 ReadRowCells(canon, canonRow, shape, columnMap, cols, zone);

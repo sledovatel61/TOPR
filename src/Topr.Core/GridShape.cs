@@ -124,7 +124,8 @@ namespace Topr.Core
         public static List<RowShape> Rows(GridTable grid, int headerRows, int dataStart, bool labelsOptional)
         {
             List<RowShape> rows = new List<RowShape>();
-            string block = string.Empty;
+            string block = string.Empty;      // display form of the block (kept for people)
+            string blockKey = string.Empty;   // identity form of the block (used in keys)
             List<LabelNode> context = new List<LabelNode>();
 
             for (int r = headerRows; r < grid.Rows.Count; r++)
@@ -133,7 +134,8 @@ namespace Topr.Core
 
                 if (gridRow.IsBandRow)
                 {
-                    block = TextNorm.Key(gridRow.Cells[0].Text);
+                    block = TextNorm.Clean(gridRow.Cells[0].Text).ToUpperInvariant();
+                    blockKey = TextNorm.Key(gridRow.Cells[0].Text);
                     context.Clear();
                     continue;
                 }
@@ -166,7 +168,7 @@ namespace Topr.Core
                     shape.HasLabel = false;
                     shape.Key = labelsOptional
                         ? "R" + (rows.Count + 1).ToString()
-                        : block + "|<БЕЗ ПОДПИСИ>#r" + gridRow.Index.ToString();
+                        : blockKey + "|<БЕЗ ПОДПИСИ>#r" + gridRow.Index.ToString();
                     rows.Add(shape);
                     continue;
                 }
@@ -179,8 +181,8 @@ namespace Topr.Core
                 }
 
                 shape.DisplayPath = TextNorm.ToDisplayPath(shape.ChainDisplays);
-                shape.Key = JoinChain(block, shape.ChainKeys, shape.ChainKeys.Count);
-                shape.ParentKey = JoinChain(block, shape.ChainKeys, shape.ChainKeys.Count - 1);
+                shape.Key = JoinChain(blockKey, shape.ChainKeys, shape.ChainKeys.Count);
+                shape.ParentKey = JoinChain(blockKey, shape.ChainKeys, shape.ChainKeys.Count - 1);
                 rows.Add(shape);
             }
             return rows;
@@ -231,12 +233,15 @@ namespace Topr.Core
             return false;
         }
 
-        /// <summary>Breakdown labels of the form: «из них», «в т.ч.», «в том числе» (with or without colon).</summary>
+        /// <summary>
+        /// Breakdown labels of the form: «из них», «в т.ч.», «в том числе», with or without colon and spaces.
+        /// Checked on the compact key (see TextNorm.Key), so the prefixes have no spaces or punctuation.
+        /// </summary>
         private static bool IsBreakdownMarker(string key)
         {
-            return key.StartsWith("ИЗ НИХ", StringComparison.Ordinal) ||
-                   key.StartsWith("В Т.Ч", StringComparison.Ordinal) ||
-                   key.StartsWith("В ТОМ ЧИСЛЕ", StringComparison.Ordinal);
+            return key.StartsWith("ИЗНИХ", StringComparison.Ordinal) ||
+                   key.StartsWith("ВТЧ", StringComparison.Ordinal) ||
+                   key.StartsWith("ВТОМЧИСЛЕ", StringComparison.Ordinal);
         }
 
         /// <summary>Block followed by the first <paramref name="count"/> chain keys, separated by '|'.</summary>
