@@ -23,7 +23,8 @@ namespace Topr.Core
         public bool FilledCellsOnly;
 
         /// <summary>
-        /// Isolated numbers the operator confirmed as excluded, one field at a time (IsolatedCell.Signature).
+        /// Fields the operator confirmed as excluded, one field at a time: an isolated number (IsolatedCell.Signature)
+        /// or an unknown non-number in a graph (CellReading.FieldKey, via --exclude-field).
         /// Every other isolated number blocks the summary. An excluded field makes the summary incomplete and
         /// is written to the protocol. Nothing is excluded by default, and no whole file is excluded at once.
         /// </summary>
@@ -209,7 +210,7 @@ namespace Topr.Core
             if (summary.ExcludedIsolated.Count > 0)
             {
                 summary.Issues.Add(Severity.Warning, "isolated-excluded",
-                    "исключено изолированных полей по явному подтверждению: " + summary.ExcludedIsolated.Count.ToString(CultureInfo.InvariantCulture) +
+                    "исключено полей по явному подтверждению: " + summary.ExcludedIsolated.Count.ToString(CultureInfo.InvariantCulture) +
                     ". Свод НЕПОЛНЫЙ; значения не присвоены графам; подробности — в протоколе.", string.Empty);
             }
             for (int i = 0; i < summary.Issues.Count; i++)
@@ -475,6 +476,23 @@ namespace Topr.Core
                 // Only a whole number, an explicit zero, or a position the form itself merges (n/a) is acceptable.
                 // Everything else blocks the summary: no silent partial totals.
                 if (cell.State == ValueState.Number || cell.State == ValueState.Zero || cell.State == ValueState.StructuralNa) continue;
+                // A non-number confirmed as UNKNOWN for this exact field: it is neither zero nor a fraction. The field
+                // stays empty in the summary, the summary is marked incomplete and the field goes to the protocol.
+                if (cell.State == ValueState.InvalidText && excludedIsolated != null && excludedIsolated.Contains(cell.FieldKey))
+                {
+                    cell.State = ValueState.Empty;
+                    cell.Note = "исключено как неизвестное по явному подтверждению поля (не ноль и не дробь)";
+                    IsolatedCell excluded = new IsolatedCell();
+                    excluded.FileName = slot.FileName;
+                    excluded.TableKey = cell.TableKey;
+                    excluded.RowKey = cell.RowKey;
+                    excluded.RowDisplay = cell.RowDisplay;
+                    excluded.Column = cell.GridStart;
+                    excluded.Raw = cell.Raw;
+                    excluded.Signature = cell.FieldKey;
+                    result.ExcludedIsolated.Add(excluded);
+                    continue;
+                }
                 // An empty cell is not zero. In the filled-cells mode it is left out (and marked in the summary);
                 // in the strict mode it blocks like any other gap.
                 if (cell.State == ValueState.Empty && filledCellsOnly) continue;
@@ -487,7 +505,10 @@ namespace Topr.Core
                     Block(result, slot.FileName, where + ": " + what,
                           cell.State == ValueState.Empty
                               ? "впишите целое число (0, если значения нет) или отметьте «Свести по заполненным ячейкам»"
-                              : "исправьте на целое неотрицательное число (0 или больше)");
+                              : cell.State == ValueState.InvalidText
+                                  ? "исправьте на целое число; если значение неизвестно и не должно учитываться, " +
+                                    "исключите именно это поле: --exclude-field \"" + cell.FieldKey + "\" (свод станет НЕПОЛНЫМ)"
+                                  : "исправьте на целое неотрицательное число (0 или больше)");
                     shown++;
                 }
                 else
@@ -668,7 +689,7 @@ namespace Topr.Core
 
                 string key = name.ToLowerInvariant();
                 if (key != "--input" && key != "--output" && key != "--period" && key != "--template" &&
-                    key != "--exclude-isolated")
+                    key != "--exclude-isolated" && key != "--exclude-field")
                 {
                     result.Unknown.Add(arg);
                     continue;
@@ -692,7 +713,8 @@ namespace Topr.Core
                     case "--output": result.Output = value; break;
                     case "--period": result.Period = value; break;
                     case "--template": result.Template = value; break;
-                    case "--exclude-isolated": result.ExcludeIsolated.Add(value); break;
+                    case "--exclude-isolated":
+                    case "--exclude-field": result.ExcludeIsolated.Add(value); break;
                 }
             }
             return result;

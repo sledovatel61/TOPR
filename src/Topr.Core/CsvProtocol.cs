@@ -103,7 +103,7 @@ namespace Topr.Core
                     sb.AppendLine(Row("ISOLATED", summary.Period, "", "", item.TableKey, "", item.RowDisplay,
                                       item.Column.ToString(CultureInfo.InvariantCulture), "EXCLUDED", item.Raw,
                                       "", "", "", "", "", "", "", item.FileName, "",
-                                      "исключено по явному подтверждению поля; графа не определена; значение не присвоено; свод НЕПОЛНЫЙ"));
+                                      "исключено по явному подтверждению поля (не ноль и не дробь; значение не присвоено графе); свод НЕПОЛНЫЙ"));
                 }
 
                 File.WriteAllText(path, sb.ToString(), new UTF8Encoding(true));
