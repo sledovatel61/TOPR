@@ -1366,6 +1366,9 @@ namespace Topr.Tests
             Check.True(ThemeSource.For("Тестов А.А. Зона 1.docx", "Тестова Б.А.").Contains("не совпадают"), "другой первый инициал — конфликт");
             Check.True(ThemeSource.For("Тестов А.Б. Зона 1.docx", "Тестова А.В.").Contains("не совпадают"), "другой второй инициал — конфликт");
             Check.True(ThemeSource.For("Иванов А.А. Зона 1.docx", "Тестова А.А.").Contains("не совпадают"), "другая фамилия — конфликт");
+            // Surname on «-ян» (synthetic): nominative in the file name, genitive in the header — the same pair.
+            Check.Equal("Тестян А.А.", ThemeSource.For("Тестян А.А. Зона 1.docx", "Тестяна А.А."), "фамилия на «-ян»: пара подтверждена, приоритет у имени файла");
+            Check.True(ThemeSource.For("Тестян А.А. Зона 1.docx", "Тестяна Б.А.").Contains("не совпадают"), "фамилия на «-ян»: другой инициал — конфликт");
             Check.Equal("[источник: Отчёт]", ThemeSource.For("Отчёт.docx", ""), "нет ни имени, ни подписи — файл как источник");
 
             // The header reader: one signed line gives the person; no line or two people give nothing.

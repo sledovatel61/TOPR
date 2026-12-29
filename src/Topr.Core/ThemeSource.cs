@@ -111,7 +111,8 @@ namespace Topr.Core
         }
 
         // The same person: both initials are equal, and the surname is equal or differs only by the typical
-        // genitive ending «-а» of a masculine surname on «-ов/-ев/-ёв/-ин/-ын» («Тестов» and «Тестова»).
+        // genitive ending «-а» of a masculine surname on «-ов/-ев/-ёв/-ин/-ын/-ян» («Тестов» and «Тестова»,
+        // «Тестян» and «Тестяна»).
         // Anything else is not the same person; the label then keeps both forms.
         private static bool SamePerson(string a, string b)
         {
@@ -134,7 +135,7 @@ namespace Topr.Core
             string stem = shorter.ToLowerInvariant();
             return stem.EndsWith("ов", StringComparison.Ordinal) || stem.EndsWith("ев", StringComparison.Ordinal)
                 || stem.EndsWith("ёв", StringComparison.Ordinal) || stem.EndsWith("ин", StringComparison.Ordinal)
-                || stem.EndsWith("ын", StringComparison.Ordinal);
+                || stem.EndsWith("ын", StringComparison.Ordinal) || stem.EndsWith("ян", StringComparison.Ordinal);
         }
 
         // [surname, first initial, second initial]; null when there are not two initials.
