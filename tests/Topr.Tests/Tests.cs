@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Text;
+using System.Xml.Linq;
 using Topr.Core;
 
 namespace Topr.Tests
@@ -85,7 +86,8 @@ namespace Topr.Tests
             Run("19. Полугодия, предустановки и папка по периоду между запусками", TestPeriodsAndFolders);
             Run("20. Числовые ячейки A/B: берётся B, Raw сохраняется", TestPairFormat);
             Run("21. Ключи строк: пробелы и знаки не меняют идентичность, коллизии блокируются", TestCompactKeys);
-            Run("22. Старый .doc: исходный файл не меняется, без Word — понятная ошибка", TestLegacyDoc);
+            Run("22. Старый .doc: исходный файл не меняется, без Word — понятная ошибка", TestLegacyDocNoChange);
+            Run("23. Текст ячейки: runs склеиваются без пробела, реальные разделители сохраняются", TestCellText);
 
             Console.WriteLine();
             Console.WriteLine("Пройдено проверок: " + Check.Passed + ", ошибок: " + Check.Failures.Count);
@@ -1174,7 +1176,7 @@ namespace Topr.Tests
         }
 
         // ---------------------------------------------------------------- 22
-        private static void TestLegacyDoc()
+        private static void TestLegacyDocNoChange()
         {
             // A file with the real OLE2/CFB signature but no document inside. The source must never be
             // changed, and whatever Word does with it (absent, or refusing the file), the zone must be blocked
@@ -1208,6 +1210,42 @@ namespace Topr.Tests
             }
             Check.True(blocked, "ошибка конвертации блокирует зону");
             Check.Equal(before, Hashing.Sha256File(doc), "исходный .doc не изменён после чтения");
+        }
+
+        // ---------------------------------------------------------------- 23
+        private static void TestCellText()
+        {
+            XNamespace w = DocxIO.W;
+            // A number split across runs of one paragraph («7» + «2») is one number.
+            XElement split = new XElement(w + "tc",
+                new XElement(w + "p",
+                    new XElement(w + "r", new XElement(w + "t", "7")),
+                    new XElement(w + "r", new XElement(w + "t", "2"))));
+            Check.Equal("72", Grid.ReadCellText(split), "runs одного абзаца склеиваются без пробела");
+
+            // A real tab and a real line break are kept as separators, so «7<tab>2» is not the number 72.
+            XElement tabbed = new XElement(w + "tc",
+                new XElement(w + "p",
+                    new XElement(w + "r", new XElement(w + "t", "7")),
+                    new XElement(w + "r", new XElement(w + "tab")),
+                    new XElement(w + "r", new XElement(w + "t", "2"))));
+            Check.Equal("7\t2", Grid.ReadCellText(tabbed), "настоящая табуляция сохраняется");
+
+            XElement broken = new XElement(w + "tc",
+                new XElement(w + "p",
+                    new XElement(w + "r", new XElement(w + "t", "ИЗ"), new XElement(w + "br")),
+                    new XElement(w + "r", new XElement(w + "t", " НИХ"))));
+            Check.Equal("ИЗ\n НИХ", Grid.ReadCellText(broken), "разрыв строки сохраняется, пробел из w:t остаётся");
+
+            // Two paragraphs: a paragraph boundary is a separator, not part of a number.
+            XElement two = new XElement(w + "tc",
+                new XElement(w + "p", new XElement(w + "r", new XElement(w + "t", "7"))),
+                new XElement(w + "p", new XElement(w + "r", new XElement(w + "t", "2"))));
+            Check.Equal("7\n2", Grid.ReadCellText(two), "абзац разделяет текст");
+            Check.True(TextNorm.TryParseCount(Grid.ReadCellText(split), out long joined) && joined == 72,
+                       "склеенная ячейка читается как 72");
+            Check.True(!TextNorm.TryParseCount(Grid.ReadCellText(tabbed), out long notNumber),
+                       "7 и 2 через табуляцию не читаются как число");
         }
     }
 }

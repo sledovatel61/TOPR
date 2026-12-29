@@ -211,24 +211,49 @@ namespace Topr.Core
         }
 
         /// <summary>
-        /// Text of a cell: direct paragraphs only, all w:t joined. Nested tables are skipped so
-        /// that a stray inner table cannot inject text or numbers into a data cell.
+        /// Text of a cell: direct paragraphs only. Runs are concatenated exactly as Word stores them:
+        /// a split inside a number («7» and «2» in neighbouring runs) gives «72», never «7 2».
+        /// Real separators are kept as they are in the document: tab (w:tab in a run) becomes a tab,
+        /// line break (w:br / w:cr) and paragraph boundary become a newline, a non-breaking hyphen becomes «-».
+        /// Nothing is added between runs. Nested tables are skipped so that a stray inner table cannot
+        /// inject text or numbers into a data cell.
         /// </summary>
         public static string ReadCellText(XElement tc)
         {
             StringBuilder sb = new StringBuilder();
+            bool firstParagraph = true;
             foreach (XElement p in tc.Elements(DocxIO.W + "p"))
             {
-                foreach (XElement t in p.Descendants(DocxIO.W + "t"))
+                if (!firstParagraph) sb.Append('\n');
+                firstParagraph = false;
+
+                foreach (XElement node in p.Descendants())
                 {
-                    if (t.Value.Length > 0)
+                    if (node.Name == DocxIO.W + "t")
                     {
-                        if (sb.Length > 0) sb.Append(' ');
-                        sb.Append(t.Value);
+                        sb.Append(node.Value);
+                    }
+                    else if (IsRunContent(node, "tab"))
+                    {
+                        sb.Append('\t');
+                    }
+                    else if (IsRunContent(node, "br") || IsRunContent(node, "cr"))
+                    {
+                        sb.Append('\n');
+                    }
+                    else if (IsRunContent(node, "noBreakHyphen"))
+                    {
+                        sb.Append('-');
                     }
                 }
             }
             return sb.ToString().Trim();
+        }
+
+        /// <summary>True for a run content element (w:tab, w:br...) directly inside a run. Tab stops in w:pPr are not text.</summary>
+        private static bool IsRunContent(XElement node, string localName)
+        {
+            return node.Name == DocxIO.W + localName && node.Parent != null && node.Parent.Name == DocxIO.W + "r";
         }
     }
 }
