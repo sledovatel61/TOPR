@@ -151,7 +151,7 @@ namespace Topr.App
         {
             return state == ValueState.Empty || state == ValueState.InvalidText ||
                    state == ValueState.MergeMismatch || state == ValueState.MissingRow ||
-                   state == ValueState.Unmapped;
+                   state == ValueState.Unmapped || state == ValueState.SkippedText;
         }
     }
 }

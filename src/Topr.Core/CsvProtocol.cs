@@ -58,6 +58,21 @@ namespace Topr.Core
                                       "", "", f.NaReason));
                 }
 
+                // Every digit-free mark is listed with its exact raw text: it is skipped, never a zero.
+                for (int i = 0; i < summary.Fields.Count; i++)
+                {
+                    FieldAggregate f = summary.Fields[i];
+                    for (int v = 0; v < f.Values.Count; v++)
+                    {
+                        ZoneValue value = f.Values[v];
+                        if (value.State != ValueState.SkippedText) continue;
+                        sb.AppendLine(Row("SKIPPED", summary.Period, value.Zone, value.Version, f.TableKey, f.Block,
+                                          f.RowDisplay, f.ColumnDisplay, "пропущено", value.Raw,
+                                          "", "", "", "", "", "", "", value.File, value.ShaShort,
+                                          "в числовой ячейке нет цифр: не ноль и не дробь; свод НЕПОЛНЫЙ"));
+                    }
+                }
+
                 for (int z = 0; z < summary.Zones.Count; z++)
                 {
                     AcceptedZone zone = summary.Zones[z];

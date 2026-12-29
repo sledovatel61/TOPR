@@ -60,6 +60,7 @@ namespace Topr.Core
         public int Empties;
         public int Na;
         public int Isolated;
+        public int Skipped;
 
         public bool HasSum
         {
@@ -106,6 +107,9 @@ namespace Topr.Core
         /// <summary>Summable positions with no value in any accepted zone: the total stays empty.</summary>
         public int NoValuePositions;
 
+        /// <summary>Summable positions where some zone holds only a digit-free mark («/»): skipped, never zero.</summary>
+        public int SkippedPositions;
+
         /// <summary>
         /// Isolated numbers (outside every graph of the blank) that the operator excluded field by field.
         /// Each one makes the summary incomplete and is listed in the protocol. Never assigned to a graph.
@@ -118,7 +122,7 @@ namespace Topr.Core
         /// </summary>
         public bool Incomplete
         {
-            get { return EmptyPositions > 0 || NoValuePositions > 0 || ExcludedIsolated.Count > 0; }
+            get { return EmptyPositions > 0 || NoValuePositions > 0 || SkippedPositions > 0 || ExcludedIsolated.Count > 0; }
         }
 
         public const bool AdditivityApproved = false;
@@ -257,6 +261,9 @@ namespace Topr.Core
                         case ValueState.StructuralNa:
                             field.Na++;
                             break;
+                        case ValueState.SkippedText:
+                            field.Skipped++;
+                            break;
                         default:
                             field.Isolated++;
                             break;
@@ -272,6 +279,7 @@ namespace Topr.Core
                 FieldAggregate field = summary.Fields[f];
                 if (field.StructuralNa) continue;
                 if (field.Empties > 0) summary.EmptyPositions += field.PositionCount;
+                if (field.Skipped > 0) summary.SkippedPositions += field.PositionCount;
                 if (field.Included == 0)
                 {
                     summary.NoValuePositions += field.PositionCount;
@@ -285,7 +293,8 @@ namespace Topr.Core
                 summary.Issues.Add(Severity.Warning, "summary-incomplete",
                     "свод НЕПОЛНЫЙ: позиций с пустыми ячейками в зонах — " + summary.EmptyPositions +
                     "; позиций без значения ни в одной зоне (итог пуст) — " + summary.NoValuePositions +
-                    ". Пустые ячейки не считаны нулём. Подробности — в протоколе.", string.Empty);
+                    "; позиций с нецифровой отметкой (пропущено, не ноль) — " + summary.SkippedPositions +
+                    ". Пустые ячейки и отметки не считаны нулём. Подробности — в протоколе.", string.Empty);
             }
 
             if (isolatedOnly > 0)

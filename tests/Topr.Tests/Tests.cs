@@ -96,6 +96,8 @@ namespace Topr.Tests
             Run("29. Полоса разделов по ширине именованных граф, а не по tblGrid: хвост 1/3 не назначается графе", TestBandByNamedWidth);
             Run("30. Сдвиг границ шапки и данных: 2→2 внутри совпадающего диапазона сопоставляется по порядку", TestShiftedPairTwoByTwo);
             Run("31. Одна физическая ячейка на две графы при сдвиге: без сопоставления, обе графы блокируются", TestShiftedBlockedWhenMerged);
+            Run("32. Отметка без цифр («/») в числовой ячейке: пропуск с исходным текстом в протоколе, не ноль, не блок", TestDigitFreeMarkSkipped);
+            Run("33. Запись с цифрами и ошибкой («7/») остаётся неизвестной и блокирует", TestDigitBearingMistakeBlocks);
 
             Console.WriteLine();
             Console.WriteLine("Пройдено проверок: " + Check.Passed + ", ошибок: " + Check.Failures.Count);
@@ -361,7 +363,7 @@ namespace Topr.Tests
 
             Check.True(reading.FindReading(c1.FieldKey).State == ValueState.Empty, "C01: пусто, а не 0");
             Check.True(reading.FindReading(c2.FieldKey).State == ValueState.Zero, "C02: явный 0");
-            Check.True(reading.FindReading(c3.FieldKey).State == ValueState.InvalidText, "C03: текст изолирован");
+            Check.True(reading.FindReading(c3.FieldKey).State == ValueState.SkippedText, "C03: текст без цифр — пропуск, не ноль");
             Check.True(reading.FindReading(c4.FieldKey).State == ValueState.InvalidText, "C04: отрицательное изолировано");
             Check.True(reading.FindReading(c5.FieldKey).State == ValueState.InvalidText, "C05: «5,0» изолировано");
             Check.True(reading.FindReading(c6.FieldKey).State == ValueState.Number, "C06: обычное число");
@@ -386,8 +388,9 @@ namespace Topr.Tests
             Check.Equal(1, f2.Zeros, "явный 0 учтён как 0");
 
             Check.Equal(0, f3.Sum, "текст не суммируется");
-            Check.Equal(0, f3.Included, "текст не учитывается");
-            Check.Equal(1, f3.Isolated, "текст изолирован");
+            Check.Equal(0, f3.Included, "текст без цифр не учитывается");
+            Check.Equal(1, f3.Skipped, "текст без цифр пропущен");
+            Check.Equal(0, f3.Isolated, "пропуск не считается изолированным значением");
         }
 
         private static CellModel FindColumnCell(TemplateModel model, RowModel row, string columnKey)
@@ -1501,6 +1504,58 @@ namespace Topr.Tests
             Check.True(a.State == ValueState.MergeMismatch, "А: не сопоставлено, блок");
             Check.True(b.State == ValueState.MergeMismatch, "Б: не сопоставлено, блок");
             Check.True(a.State != ValueState.Number && b.State != ValueState.Number, "ни одна графа не получает число молча");
+        }
+
+        // ---------------------------------------------------------------- 32 and 33
+        private static void TestDigitFreeMarkSkipped()
+        {
+            string folder = Folder("mark-skip");
+            string template = MakeTemplate(folder);
+
+            // The first value of every row is a digit-free mark «/»; everything else is 2.
+            string inDir = Folder("mark-in");
+            Func<int, int, int, string> values = delegate (int t, int r, int o) { return o == 0 ? "/" : "2"; };
+            SyntheticDocx.Save(Path.Combine(inDir, "Зона 1.docx"), "Синтетический бланк", SyntheticForm.Build(), values);
+
+            QuickRunRequest request = new QuickRunRequest();
+            request.TemplatePath = template;
+            request.InputFolder = inDir;
+            request.OutputFolder = Folder("mark-out");
+            request.PeriodLabel = "p";
+            QuickRunResult result = QuickRun.Run(request);
+
+            Check.True(result.Built, "отметка «/» не блокирует свод: " + ProblemsText(result));
+            Check.Contains(result.StatusLine, "НЕПОЛНЫЙ", "свод помечен неполным, а не скрыт");
+            Check.True(result.ProtocolPath.Length > 0 && File.Exists(result.ProtocolPath), "протокол записан");
+            if (result.ProtocolPath.Length == 0 || !File.Exists(result.ProtocolPath)) return;
+
+            string protocol = File.ReadAllText(result.ProtocolPath, Encoding.UTF8);
+            Check.Contains(protocol, "SKIPPED;", "в протоколе есть строка пропуска");
+            Check.Contains(protocol, ";/;", "исходный текст «/» сохранён в протоколе");
+            Check.Contains(protocol, "не ноль", "причина записана");
+        }
+
+        private static void TestDigitBearingMistakeBlocks()
+        {
+            string folder = Folder("mistake");
+            string template = MakeTemplate(folder);
+
+            // «7/» has a digit: it is an unknown mistake, not a skipped mark.
+            string inDir = Folder("mistake-in");
+            Func<int, int, int, string> values = delegate (int t, int r, int o) { return o == 0 ? "7/" : "2"; };
+            SyntheticDocx.Save(Path.Combine(inDir, "Зона 1.docx"), "Синтетический бланк", SyntheticForm.Build(), values);
+
+            QuickRunRequest request = new QuickRunRequest();
+            request.TemplatePath = template;
+            request.InputFolder = inDir;
+            request.OutputFolder = Folder("mistake-out");
+            request.PeriodLabel = "p";
+            QuickRunResult result = QuickRun.Run(request);
+
+            Check.False(result.Built, "«7/» блокирует свод");
+            string problems = ProblemsText(result);
+            Check.Contains(problems, "не число", "запись названа неизвестной");
+            Check.Contains(problems, "--exclude-field", "для неё предлагается только явное исключение поля");
         }
 
         // ---------------------------------------------------------------- 27

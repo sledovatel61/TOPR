@@ -272,6 +272,7 @@ namespace Topr.Core
             {
                 result.StatusLine += "Свод НЕПОЛНЫЙ: пустые ячейки не считались нулём (позиций с пустыми: " +
                                      summary.EmptyPositions + "; без значений: " + summary.NoValuePositions +
+                                     "; нецифровые отметки (пропущено): " + summary.SkippedPositions +
                                      "). Протокол: " + Path.GetFileName(protocolPath ?? string.Empty) + ".";
             }
             else
@@ -479,7 +480,9 @@ namespace Topr.Core
                 if (!structureOk && IsStructuralState(cell.State)) continue;
                 // Only a whole number, an explicit zero, or a position the form itself merges (n/a) is acceptable.
                 // Everything else blocks the summary: no silent partial totals.
-                if (cell.State == ValueState.Number || cell.State == ValueState.Zero || cell.State == ValueState.StructuralNa) continue;
+                // A digit-free mark («/») is skipped: it is not zero, not a fraction, and does not block (the summary says so).
+                if (cell.State == ValueState.Number || cell.State == ValueState.Zero || cell.State == ValueState.StructuralNa ||
+                    cell.State == ValueState.SkippedText) continue;
                 // A non-number confirmed as UNKNOWN for this exact field: it is neither zero nor a fraction. The field
                 // stays empty in the summary, the summary is marked incomplete and the field goes to the protocol.
                 if (cell.State == ValueState.InvalidText && excludedIsolated != null && excludedIsolated.Contains(cell.FieldKey))

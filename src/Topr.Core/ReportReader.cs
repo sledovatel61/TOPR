@@ -28,7 +28,12 @@ namespace Topr.Core
         /// <summary>Row not present in this report.</summary>
         MissingRow = 8,
         /// <summary>Report cell that has no canonical position.</summary>
-        Unmapped = 9
+        Unmapped = 9,
+        /// <summary>
+        /// A numeric cell with text and no digit at all («/», «.», «-», a dash). It is not zero and not a fraction:
+        /// it is skipped, keeps its raw text in the protocol, and does not block. The summary is marked incomplete.
+        /// </summary>
+        SkippedText = 10
     }
 
     public sealed class CellReading
@@ -69,6 +74,7 @@ namespace Topr.Core
                 case ValueState.MergeMismatch: return "другое объединение";
                 case ValueState.MissingColumn: return "нет колонки";
                 case ValueState.MissingRow: return "нет строки";
+                case ValueState.SkippedText: return "нецифровая отметка (пропущено)";
                 default: return "вне шаблона";
             }
         }
@@ -1571,6 +1577,15 @@ namespace Topr.Core
                 return reading;
             }
 
+            // Text without any digit is a mark, not a mistyped number: skipped, never zero, never blocking.
+            if (!IsValueText(raw))
+            {
+                reading.State = ValueState.SkippedText;
+                reading.Note = "в числовой ячейке нет цифр: пропущено; не ноль и не дробь, свод неполный";
+                return reading;
+            }
+
+            // Anything with a digit that is not a valid whole number or A/B pair is unknown and blocks.
             reading.State = ValueState.InvalidText;
             reading.Note = "ожидалось целое неотрицательное число или запись A/B; значение изолировано и не суммируется";
             return reading;
