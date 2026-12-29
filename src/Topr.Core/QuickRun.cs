@@ -451,7 +451,7 @@ namespace Topr.Core
                 Block(result, slot.FileName,
                       "число вне граф бланка: строка «" + item.RowDisplay + "», значение «" + item.Raw +
                       "» (графа не определена; значение не присвоено ни одной графе)",
-                      "если поле лишнее, исключите именно его: --exclude-field \"" + item.Signature +
+                      "если поле лишнее, исключите именно его: --exclude-isolated \"" + item.Signature +
                       "\" (свод станет НЕПОЛНЫМ); иначе исправьте отчёт");
                 isolatedShown++;
             }
