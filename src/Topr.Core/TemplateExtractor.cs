@@ -12,7 +12,7 @@ namespace Topr.Core
     ///  * exactly six w:tbl elements that are direct children of w:body;
     ///  * table #1 is the title/attachment header (service, never touched);
     ///  * tables #2..#5 are the four numeric tables;
-    ///  * table #6 is section 3.2 (themes with '+'), which is never auto-summed.
+    ///  * table #6 is section 3.2 (themes with '+'), carried into the summary as a list by category.
     ///
     /// Formatting (fonts, widths, colours, row heights, shadings) is deliberately ignored:
     /// identity comes from the visible labels plus the grid structure (gridSpan/vMerge).

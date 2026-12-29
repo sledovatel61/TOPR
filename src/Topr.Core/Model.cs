@@ -11,7 +11,7 @@ namespace Topr.Core
         Service = 0,
         /// <summary>Numeric table: the only place where counts are read.</summary>
         Numeric = 1,
-        /// <summary>Section 3.2 list of themes with '+' marks. Never auto-summed.</summary>
+        /// <summary>Section 3.2 list of themes with '+' marks: carried into the summary by category.</summary>
         Themes = 2
     }
 
@@ -224,9 +224,8 @@ namespace Topr.Core
         }
 
         /// <summary>
-        /// Logical positions of the NUMERIC part of the form. Section 3.2 is deliberately
-        /// excluded: it is read as a list of themes and never summed, so counting it as a
-        /// "summable position" would mislead the operator.
+        /// Logical positions of the NUMERIC part of the form. Section 3.2 is excluded: it is carried
+        /// as a list of themes, not as summable positions, so counting it would mislead the operator.
         /// </summary>
         public int LogicalPositionCount
         {
@@ -294,7 +293,7 @@ namespace Topr.Core
             switch (role)
             {
                 case TableRole.Numeric: return "числовая";
-                case TableRole.Themes: return "3.2 темы, «+» (не сводится)";
+                case TableRole.Themes: return "3.2 темы, «+» (переносится списком)";
                 default: return "служебная шапка";
             }
         }

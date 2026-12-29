@@ -692,7 +692,7 @@ namespace Topr.Core
 
         /// <summary>
         /// Warnings that mean a figure would be missing from the total or a report differs from the blank.
-        /// «themes-missing» (section 3.2 is never summed) and «test-summary» (the mandatory test marker) do not block.
+        /// «themes-missing» (no section 3.2 means nothing to carry) and «test-summary» (the mandatory test marker) do not block.
         /// </summary>
         public static bool IsBlockingWarning(string code)
         {

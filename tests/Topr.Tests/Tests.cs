@@ -79,7 +79,7 @@ namespace Topr.Tests
             Run("12. XXE / DTD во входном XML", TestXxeRefused);
             Run("13. Настоящий .doc 97-2003 (без имитации поддержки)", TestLegacyDoc);
             Run("14. Строгий разбор чисел", TestStrictNumbers);
-            Run("15. Раздел 3.2 не сводится", TestThemesNotSummed);
+            Run("15. Раздел 3.2 переносится строками тем по категориям", TestThemesCarried);
             Run("16. Неопознанная строка: изоляция и разрешение привязкой", TestRowBindingResolution);
             Run("17. CSV-протокол и защита от формул", TestCsvProtocol);
             Run("18. Простой сценарий: аргументы, блокировки, свод в новый файл", TestQuickRun);
@@ -103,6 +103,10 @@ namespace Topr.Tests
             Run("36. Хвост за подписанной сеткой после полноширинной полосы: проигнорирован, не блокирует, итог не меняет, в протоколе с сырым текстом", TestBandTrailerIgnoredInFilledMode);
             Run("37. Место проблемы: физический номер таблицы (не T#) при лишней таблице, строка, подпись, ячейка, сырой текст", TestSourceLocationPhysical);
             Run("38. Пропавшая строка: указана только таблица; Word без файла не даёт страницу", TestMissingRowLocated);
+            Run("39. Раздел 3.2: несколько «+» в строке; неизвестный знак блокирует и не сдвигается", TestThemesMultiMark);
+            Run("40. Раздел 3.2: перестановка граф сопоставляется по заголовкам", TestThemesReordered);
+            Run("41. Раздел 3.2: отсутствующая графа не угадывается; безымянная графа с «+» блокирует", TestThemesMissingColumn);
+            Run("42. Раздел 3.2: экспорт шести строк тем, шесть таблиц, перенос строк", TestThemesExportRows);
 
             Console.WriteLine();
             Console.WriteLine("Пройдено проверок: " + Check.Passed + ", ошибок: " + Check.Failures.Count);
@@ -1028,7 +1032,7 @@ namespace Topr.Tests
         }
 
         // ---------------------------------------------------------------- 15
-        private static void TestThemesNotSummed()
+        private static void TestThemesCarried()
         {
             string folder = Folder("themes");
             string templatePath = MakeTemplate(folder);
@@ -1036,18 +1040,25 @@ namespace Topr.Tests
 
             string report = MakeReport(folder, "zone.docx", SyntheticForm.Constant("1"));
             ZoneReading reading = ReportReader.Read(report, model, null);
-            Check.True(reading.Themes.Count > 0, "раздел 3.2 прочитан как список (" + reading.Themes.Count + " стр.)");
+            // Fixture: ТЕМА 1 (one «+»), ТЕМА 2 (two «+»), one empty row that must not be carried.
+            Check.Equal(2, reading.Themes.Count, "две непустые темы перенесены; пустая строка не переносится");
+            Check.Equal("ТЕМА 1", reading.Themes[0].Title, "первая тема");
+            Check.Equal(1, reading.Themes[0].Categories.Count, "у первой темы одна категория");
+            Check.Equal("ИНФОРМ. ПИСЬМО", reading.Themes[0].Categories[0], "категория первой темы");
+            Check.Equal(2, reading.Themes[1].Categories.Count, "у второй темы две категории: «+» в двух графах");
+            Check.False(AnyError(reading), "обычный раздел 3.2 без ошибок");
 
             List<AcceptedZone> zones = new List<AcceptedZone>();
             zones.Add(Accept("01", "v1", reading));
             PilotSummary summary = SummaryEngine.Build(model, zones, "2025-Q4");
+            Check.Equal(2, summary.Themes.Count, "в своде две строки тем");
 
             int themeFields = 0;
             for (int i = 0; i < summary.Fields.Count; i++)
             {
                 if (summary.Fields[i].TableKey == "T6") themeFields++;
             }
-            Check.Equal(0, themeFields, "раздел 3.2 не попадает в свод");
+            Check.Equal(0, themeFields, "раздел 3.2 не попадает в числовые позиции свода");
             Check.Equal(SyntheticForm.ValuePositionsExpected, summary.SummablePositions, "состав счётных позиций не изменился");
 
             bool noted = false;
@@ -1055,7 +1066,196 @@ namespace Topr.Tests
             {
                 if (reading.Notes[i].IndexOf("3.2", StringComparison.Ordinal) >= 0) noted = true;
             }
-            Check.True(noted, "в интерфейсных пометках сказано, что 3.2 не сводится");
+            Check.True(noted, "в пометках отчёта сказано про раздел 3.2");
+        }
+
+        // ---------------------------------------------------------------- 39
+        private static void TestThemesMultiMark()
+        {
+            string folder = Folder("themes-marks");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+
+            string[] headers = { "НАЗВАНИЕ ТЕМЫ", "ИНФОРМ. ПИСЬМО", "ОБЗОР", "МЕТОД. РЕКОМЕНДАЦИИ" };
+            string[][] rows = {
+                new string[] { "ТЕМА А", "+", "+", "+" },
+                new string[] { "ТЕМА Б", "+ +", "", "" },
+                new string[] { "ТЕМА В", "", "v", "" }
+            };
+            string report = MakeReportWithThemes(folder, "marks.docx", headers, rows);
+            ZoneReading reading = ReportReader.Read(report, model, null);
+
+            Check.Equal(1, reading.Themes.Count, "переносится только тема без неизвестных отметок");
+            Check.Equal("ТЕМА А", reading.Themes[0].Title, "тема с тремя «+» перенесена");
+            Check.Equal(3, reading.Themes[0].Categories.Count, "три «+» в одной строке дают три категории");
+            Check.True(HasError(reading, "themes-unknown-mark"), "«+ +» и «v» диагностированы как неизвестные знаки");
+            Check.True(HasMessage(reading, "themes-unknown-mark", "строка 3 таблицы тем"), "ошибка указывает строку 3 (ТЕМА Б)");
+            Check.True(HasMessage(reading, "themes-unknown-mark", "строка 4 таблицы тем"), "ошибка указывает строку 4 (ТЕМА В)");
+        }
+
+        // ---------------------------------------------------------------- 40
+        private static void TestThemesReordered()
+        {
+            string folder = Folder("themes-order");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+
+            // Columns in a different order: the reader must attach marks by heading, not by position.
+            string[] headers = { "НАЗВАНИЕ ТЕМЫ", "ОБЗОР", "МЕТОД. РЕКОМЕНДАЦИИ", "ИНФОРМ. ПИСЬМО" };
+            string[][] rows = {
+                new string[] { "ТЕМА 2", "", "+", "+" },
+                new string[] { "ТЕМА 1", "+", "", "" }
+            };
+            string report = MakeReportWithThemes(folder, "order.docx", headers, rows);
+            ZoneReading reading = ReportReader.Read(report, model, null);
+
+            Check.False(AnyError(reading), "перестановка граф не даёт ошибок");
+            Check.Equal(2, reading.Themes.Count, "две темы");
+            Check.Equal("ТЕМА 2", reading.Themes[0].Title, "порядок строк отчёта сохранён: сначала ТЕМА 2");
+            Check.True(Has(reading.Themes[0].Categories, "МЕТОД. РЕКОМЕНДАЦИИ"), "ТЕМА 2: МЕТОД. РЕКОМЕНДАЦИИ по заголовку");
+            Check.True(Has(reading.Themes[0].Categories, "ИНФОРМ. ПИСЬМО"), "ТЕМА 2: ИНФОРМ. ПИСЬМО по заголовку");
+            Check.False(Has(reading.Themes[0].Categories, "ОБЗОР"), "ТЕМА 2 не получает ОБЗОР");
+            Check.Equal("ТЕМА 1", reading.Themes[1].Title, "вторая тема");
+            Check.Equal(1, reading.Themes[1].Categories.Count, "ТЕМА 1: одна категория");
+            Check.Equal("ОБЗОР", reading.Themes[1].Categories[0], "ТЕМА 1: ОБЗОР по заголовку");
+        }
+
+        // ---------------------------------------------------------------- 41
+        private static void TestThemesMissingColumn()
+        {
+            string folder = Folder("themes-missing-col");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+
+            // A) The МЕТОД. РЕКОМЕНДАЦИИ heading is absent: known categories are carried, nothing is guessed.
+            string[] headersA = { "НАЗВАНИЕ ТЕМЫ", "ИНФОРМ. ПИСЬМО", "ОБЗОР" };
+            string[][] rowsA = { new string[] { "ТЕМА 1", "+", "+" } };
+            ZoneReading readingA = ReportReader.Read(MakeReportWithThemes(folder, "missing.docx", headersA, rowsA), model, null);
+            Check.False(AnyError(readingA), "отсутствующая графа не блокирует известные");
+            Check.True(HasError(readingA, "themes-column-missing") == false, "отсутствующая графа — предупреждение, не ошибка");
+            Check.True(HasWarning(readingA, "themes-column-missing"), "отсутствующая графа названа предупреждением");
+            Check.Equal(2, readingA.Themes[0].Categories.Count, "известные категории перенесены");
+
+            // B) An unnamed column holds a «+»: its category is unknown, so the row is not carried.
+            string[] headersB = { "НАЗВАНИЕ ТЕМЫ", "ИНФОРМ. ПИСЬМО", "", "ОБЗОР" };
+            string[][] rowsB = { new string[] { "ТЕМА 1", "", "+", "+" } };
+            ZoneReading readingB = ReportReader.Read(MakeReportWithThemes(folder, "unnamed.docx", headersB, rowsB), model, null);
+            Check.True(HasError(readingB, "themes-unknown-column"), "«+» под безымянной графой — ошибка");
+            Check.True(HasMessage(readingB, "themes-unknown-column", "строка 2 таблицы тем"), "ошибка указывает строку");
+            Check.Equal(0, readingB.Themes.Count, "тема с неясной категорией не переносится");
+        }
+
+        // ---------------------------------------------------------------- 42
+        private static void TestThemesExportRows()
+        {
+            string folder = Folder("themes-export");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+
+            List<AcceptedZone> zones = new List<AcceptedZone>();
+            string[] names = { "z1.docx", "z2.docx", "z3.docx" };
+            for (int i = 0; i < names.Length; i++)
+            {
+                string report = MakeReport(folder, names[i], SyntheticForm.Constant("1"));
+                zones.Add(Accept("0" + (i + 1), "v1", ReportReader.Read(report, model, null)));
+            }
+
+            PilotSummary summary = SummaryEngine.Build(model, zones, "2025-Q4");
+            Check.Equal(6, summary.Themes.Count, "три источника по две темы: шесть строк, без дедупликации");
+
+            string outPath = Path.Combine(folder, "itog.docx");
+            ExportResult result = DocxExporter.ExportSummary(templatePath, summary, outPath);
+            Check.True(result.Ok, "экспорт с шестью строками тем: " + result.Error);
+            Check.Equal(6, result.ThemeRows, "строк тем записано");
+
+            string error;
+            XDocument document = DocxIO.LoadDocument(outPath, out error);
+            Check.True(document != null, "итоговый файл открывается: " + error);
+            List<GridTable> tables = GridTable.ReadBodyTables(document, out error);
+            Check.True(tables != null, "таблицы итога читаются: " + error);
+            Check.Equal(6, tables.Count, "все шесть таблиц на месте");
+
+            GridTable themes = tables[5];
+            Check.Equal(7, themes.Rows.Count, "шапка и шесть строк тем");
+            Check.Equal("НАЗВАНИЕ ТЕМЫ", themes.Rows[0].Cells[0].Text, "шапка не изменилась");
+            Check.Equal("ТЕМА 1", themes.Rows[1].Cells[0].Text, "первая строка: ТЕМА 1");
+            Check.Equal("+", themes.Rows[1].Cells[1].Text, "ТЕМА 1 отмечена в ИНФОРМ. ПИСЬМО");
+            Check.Equal("ТЕМА 2", themes.Rows[2].Cells[0].Text, "вторая строка: ТЕМА 2");
+            Check.Equal("+", themes.Rows[2].Cells[2].Text, "ТЕМА 2 отмечена в ОБЗОР");
+            Check.Equal("+", themes.Rows[2].Cells[3].Text, "ТЕМА 2 отмечена в МЕТОД. РЕКОМЕНДАЦИИ");
+            Check.Equal("ТЕМА 2", themes.Rows[6].Cells[0].Text, "последняя строка (третий источник) записана");
+        }
+
+        private static bool AnyError(ZoneReading reading)
+        {
+            for (int i = 0; i < reading.Issues.Count; i++)
+            {
+                if (reading.Issues[i].Severity == Severity.Error) return true;
+            }
+            return false;
+        }
+
+        private static bool HasError(ZoneReading reading, string code)
+        {
+            return ThemeIssueFound(reading, Severity.Error, code, null);
+        }
+
+        private static bool HasWarning(ZoneReading reading, string code)
+        {
+            return ThemeIssueFound(reading, Severity.Warning, code, null);
+        }
+
+        private static bool HasMessage(ZoneReading reading, string code, string fragment)
+        {
+            return ThemeIssueFound(reading, Severity.Error, code, fragment);
+        }
+
+        private static bool ThemeIssueFound(ZoneReading reading, Severity severity, string code, string fragment)
+        {
+            for (int i = 0; i < reading.Issues.Count; i++)
+            {
+                Issue issue = reading.Issues[i];
+                if (issue.Code != code || issue.Severity != severity) continue;
+                if (fragment == null || (issue.Message != null && issue.Message.IndexOf(fragment, StringComparison.Ordinal) >= 0)) return true;
+            }
+            return false;
+        }
+
+        private static bool Has(List<string> list, string value)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (string.Equals(list[i], value, StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>A report whose section 3.2 table is given explicitly (headings and rows); the rest is the blank.</summary>
+        private static string MakeReportWithThemes(string folder, string name, string[] headers, string[][] rows)
+        {
+            List<TableSpec> tables = SyntheticForm.Build();
+            tables[tables.Count - 1] = ThemesSpec(headers, rows);
+            string path = Path.Combine(folder, name);
+            SyntheticDocx.Save(path, "Синтетический бланк", tables, SyntheticForm.Constant("1"));
+            return path;
+        }
+
+        private static TableSpec ThemesSpec(string[] headers, string[][] rows)
+        {
+            TableSpec t = new TableSpec();
+            t.Columns = headers.Length;
+
+            List<CellSpec> head = new List<CellSpec>();
+            for (int i = 0; i < headers.Length; i++) head.Add(SyntheticDocx.C(headers[i]));
+            t.Rows.Add(SyntheticDocx.R(head.ToArray()));
+
+            for (int r = 0; r < rows.Length; r++)
+            {
+                List<CellSpec> cells = new List<CellSpec>();
+                for (int c = 0; c < rows[r].Length; c++) cells.Add(SyntheticDocx.C(rows[r][c]));
+                t.Rows.Add(SyntheticDocx.R(cells.ToArray()));
+            }
+            return t;
         }
 
         // ---------------------------------------------------------------- 16

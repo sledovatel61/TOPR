@@ -281,8 +281,8 @@ namespace Topr.App
             _lbl32.Dock = DockStyle.Top;
             _lbl32.Height = 34;
             _lbl32.ForeColor = Color.DarkSlateBlue;
-            _lbl32.Text = "Раздел 3.2 (сведения о темах, знак «+») НЕ сводится автоматически: он читается как список " +
-                          "и попадает только в источники и в CSV. Служебные строки, шапки и заголовки блоков не редактируются.";
+            _lbl32.Text = "Раздел 3.2 (темы, знак «+») переносится в свод построчно: каждая тема попадает в свои категории. " +
+                          "Служебные строки, шапки и заголовки блоков не редактируются.";
 
             _lblBanner = new Label();
             _lblBanner.Dock = DockStyle.Top;
@@ -762,7 +762,7 @@ namespace Topr.App
                 MessageBox.Show(this,
                     "Файл записан: " + dialog.FileName + Environment.NewLine + Environment.NewLine +
                     "Заполнено числовых позиций: " + result.Written + Environment.NewLine +
-                    "Служебные строки, шапки и раздел 3.2 не изменялись." + Environment.NewLine + Environment.NewLine +
+                    "Служебные строки и шапки не изменялись; раздел 3.2 заполнен списком тем." + Environment.NewLine + Environment.NewLine +
                     "Это ТЕСТОВЫЙ свод: карта аддитивности не утверждена, официальным отчётом он не является.",
                     "ТОПР — пилот", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }

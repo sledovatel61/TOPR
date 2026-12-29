@@ -85,9 +85,18 @@ namespace Topr.Core
 
     public sealed class ThemeRowReading
     {
+        /// <summary>Title as the report shows it (line breaks and tabs kept), for the Word copy.</summary>
+        public string TitleRaw = string.Empty;
+        /// <summary>Title normalised for display and matching.</summary>
         public string Title = string.Empty;
+        /// <summary>1-based physical row of the report table.</summary>
+        public int Row;
+        /// <summary>Every report column with its normalised value (keys and values in report order).</summary>
         public readonly List<string> FlagKeys = new List<string>();
         public readonly List<string> FlagValues = new List<string>();
+        /// <summary>Categories marked with «+»: blank heading keys and display names, in report column order.</summary>
+        public readonly List<string> CategoryKeys = new List<string>();
+        public readonly List<string> Categories = new List<string>();
     }
 
     /// <summary>Everything read from one report file, with per-position states and quarantine lists.</summary>
@@ -351,14 +360,6 @@ namespace Topr.Core
             for (int g = 0; g < grids.Count; g++)
             {
                 if (used[g]) continue;
-                if (IsThemesTableHeader(grids[g]))
-                {
-                    // Section 3.2 themes list placed outside the blank: never summed, so it must not block the numbers.
-                    zone.Issues.Add(Severity.Warning, "themes-manual",
-                        "таблица тем вне бланка («Название темы»): помечена для ручной обработки; её значения " +
-                        "не сводятся и не блокируют числовые таблицы.", zone.FileName);
-                    continue;
-                }
                 zone.Issues.Add(Severity.Warning, "foreign-table",
                     "в документе есть таблица вне утверждённого шаблона (позиция " + (g + 1) + " из " + grids.Count +
                     "). Её содержимое не читается и не суммируется.", zone.FileName, SourceRef.OfTable(grids[g].BodyIndex));
@@ -368,58 +369,163 @@ namespace Topr.Core
             return zone;
         }
 
+        /// <summary>
+        /// Section 3.2 («Название темы» + знак «+» по категориям). Every row with a title, or with a mark, becomes one
+        /// theme of this source. Columns are matched by their headings, never by position. Whatever cannot be attributed
+        /// with certainty (an unknown mark, a mark under an unnamed or unknown column, a mark without a title) is an Error
+        /// with the row coordinate: nothing is shifted and nothing is guessed.
+        /// </summary>
         private static void ReadThemes(List<GridTable> grids, bool[] used, TemplateModel template, ZoneReading zone)
         {
             TableModel canon = template.ThemesTable;
             if (canon == null) return;
 
+            List<int> candidates = new List<int>();
             for (int g = 0; g < grids.Count; g++)
             {
                 if (used[g]) continue;
-                int hr = GridShape.DetectHeaderRows(grids[g]);
-                int ds = GridShape.DetectDataStart(grids[g], hr);
-                List<ColumnModel> cols = GridShape.Columns(grids[g], hr, ds);
-                if (cols.Count != canon.Columns.Count) continue;
-
-                bool all = true;
-                for (int c = 0; c < cols.Count; c++)
-                {
-                    if (canon.FindColumn(cols[c].Key) == null) { all = false; break; }
-                }
-                if (!all) continue;
-
+                if (!IsThemesTableHeader(grids[g])) continue;
+                candidates.Add(g);
                 used[g] = true;
-                grids[g].PropagateVerticalMerges();
-                List<RowShape> rows = GridShape.Rows(grids[g], hr, ds, true);
-                for (int r = 0; r < rows.Count; r++)
-                {
-                    RowShape shape = rows[r];
-                    ThemeRowReading theme = new ThemeRowReading();
-                    theme.Title = shape.PathDisplays.Count > 0 ? shape.PathDisplays[0] : string.Empty;
+            }
 
-                    for (int c = 0; c < cols.Count; c++)
-                    {
-                        GridCell cell = shape.GridRow.CellAt(cols[c].GridStart);
-                        string value = cell == null ? string.Empty : TextNorm.Clean(cell.Text);
-                        theme.FlagKeys.Add(cols[c].Key);
-                        theme.FlagValues.Add(value);
-                    }
-
-                    bool any = theme.Title.Length > 0;
-                    for (int f = 0; f < theme.FlagValues.Count; f++) any = any || theme.FlagValues[f].Length > 0;
-                    if (any) zone.Themes.Add(theme);
-                }
-
-                zone.Notes.Add("Раздел 3.2 (темы, знак «+») прочитан как список (" + zone.Themes.Count +
-                               " стр.) и НЕ сводится автоматически.");
-                zone.Issues.Add(Severity.Warning, "themes-manual",
-                    "таблица «Название темы» прочитана как список и помечена для ручной обработки; " +
-                    "она не сводится и не блокирует числовые таблицы.", zone.FileName);
+            if (candidates.Count == 0)
+            {
+                zone.Issues.Add(Severity.Warning, "themes-missing",
+                    "таблица 3.2 (темы, знак «+») не найдена в отчёте: переносить нечего; проверьте бланк и отчёт", zone.FileName);
                 return;
             }
 
-            zone.Issues.Add(Severity.Warning, "themes-missing",
-                "таблица 3.2 (темы, знак «+») не найдена — она и не должна сводиться, но проверьте бланк", zone.FileName);
+            if (candidates.Count > 1)
+            {
+                zone.Issues.Add(Severity.Error, "themes-ambiguous",
+                    "в отчёте несколько таблиц тем («Название темы»): не понятно, какую переносить; раздел 3.2 не переносится",
+                    zone.FileName, SourceRef.OfTable(grids[candidates[1]].BodyIndex));
+                return;
+            }
+
+            GridTable grid = grids[candidates[0]];
+            grid.PropagateVerticalMerges();
+            int hr = GridShape.DetectHeaderRows(grid);
+            if (hr == 0)
+            {
+                zone.Issues.Add(Severity.Error, "themes-no-header",
+                    "таблица тем (таблица " + (grid.BodyIndex + 1) + " в документе): не найдена строка заголовков граф",
+                    zone.FileName, SourceRef.OfTable(grid.BodyIndex));
+                return;
+            }
+
+            int ds = GridShape.DetectDataStart(grid, hr);
+            List<ColumnModel> cols = GridShape.Columns(grid, hr, ds);
+
+            HashSet<string> namedKeys = new HashSet<string>();
+            for (int c = 0; c < cols.Count; c++)
+            {
+                if (cols[c].Key.Length == 0) continue;
+                if (!namedKeys.Add(cols[c].Key))
+                {
+                    zone.Issues.Add(Severity.Error, "themes-duplicate-column",
+                        "таблица тем: графа «" + cols[c].Display + "» названа дважды; не понятно, какая из них какая",
+                        zone.FileName, SourceRef.OfTable(grid.BodyIndex));
+                    return;
+                }
+            }
+
+            List<string> missing = new List<string>();
+            for (int i = 0; i < canon.Columns.Count; i++)
+            {
+                if (!namedKeys.Contains(canon.Columns[i].Key)) missing.Add(canon.Columns[i].Display);
+            }
+            if (missing.Count > 0)
+            {
+                zone.Issues.Add(Severity.Warning, "themes-column-missing",
+                    "таблица тем: в отчёте нет графы «" + string.Join("», «", missing.ToArray()) +
+                    "»; отметки под ней не переносятся, строки с «+» там не угадываются",
+                    zone.FileName, SourceRef.OfTable(grid.BodyIndex));
+            }
+
+            int themeCount = 0;
+            int markCount = 0;
+            for (int r = hr; r < grid.Rows.Count; r++)
+            {
+                GridRow gridRow = grid.Rows[r];
+                GridCell titleCell = gridRow.CellAt(0);
+                string titleRaw = titleCell == null ? string.Empty : titleCell.Text;
+                string title = TextNorm.Clean(titleRaw);
+                string where = "строка " + (gridRow.Index + 1) + " таблицы тем";
+
+                ThemeRowReading theme = new ThemeRowReading();
+                theme.TitleRaw = titleRaw;
+                theme.Title = title;
+                theme.Row = gridRow.Index + 1;
+                bool anyMark = false;
+                bool rowBad = false;
+
+                for (int c = 0; c < cols.Count; c++)
+                {
+                    GridCell cell = gridRow.CellAt(cols[c].GridStart);
+                    string value = cell == null ? string.Empty : TextNorm.Clean(cell.Text);
+                    theme.FlagKeys.Add(cols[c].Key);
+                    theme.FlagValues.Add(value);
+                    if (value.Length == 0) continue;
+                    anyMark = true;
+
+                    string heading = cols[c].Display.Length > 0 ? cols[c].Display : "(без заголовка)";
+                    ColumnModel blankColumn = cols[c].Key.Length == 0 ? null : canon.FindColumn(cols[c].Key);
+                    if (blankColumn == null)
+                    {
+                        zone.Issues.Add(Severity.Error, "themes-unknown-column",
+                            where + ": значение «" + value + "» под графой «" + heading +
+                            "», которой нет в бланке; не понятно, в какую категорию его переносить",
+                            zone.FileName, SourceRef.OfRow(gridRow));
+                        rowBad = true;
+                        continue;
+                    }
+
+                    if (!FlagMark.IsPlus(value))
+                    {
+                        zone.Issues.Add(Severity.Error, "themes-unknown-mark",
+                            where + ", тема «" + title + "»: в графе «" + heading + "» знак «" + value +
+                            "»; переносится только «+». Тема не переносится, пока отметка не понятна",
+                            zone.FileName, SourceRef.OfRow(gridRow));
+                        rowBad = true;
+                        continue;
+                    }
+
+                    theme.CategoryKeys.Add(blankColumn.Key);
+                    theme.Categories.Add(blankColumn.Display);
+                }
+
+                if (!anyMark && title.Length == 0) continue;
+
+                if (title.Length == 0)
+                {
+                    zone.Issues.Add(Severity.Error, "themes-no-title",
+                        where + ": есть отметка, но нет названия темы; не понятно, к какой теме её относить",
+                        zone.FileName, SourceRef.OfRow(gridRow));
+                    continue;
+                }
+
+                if (titleCell != null && titleCell.Merge == VMergeKind.Continue)
+                {
+                    zone.Issues.Add(Severity.Error, "themes-merged-title",
+                        where + ": название темы объединено по вертикали; сколько тем в этой группе, не понятно",
+                        zone.FileName, SourceRef.OfRow(gridRow));
+                    continue;
+                }
+
+                if (rowBad) continue;
+
+                zone.Themes.Add(theme);
+                themeCount++;
+                markCount += theme.CategoryKeys.Count;
+            }
+
+            zone.Notes.Add("Раздел 3.2 (темы, знак «+»): тем " + themeCount.ToString(CultureInfo.InvariantCulture) +
+                           ", отметок «+» " + markCount.ToString(CultureInfo.InvariantCulture) +
+                           ". Переносятся в свод по категориям.");
+            zone.Issues.Add(Severity.Info, "themes-moved",
+                "раздел 3.2: темы перенесены в свод построчно, по категориям из отметок «+»", zone.FileName);
         }
 
         private static bool Score(GridTable grid, TableModel canon, out int score)

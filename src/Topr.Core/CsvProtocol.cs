@@ -89,25 +89,17 @@ namespace Topr.Core
                     }
                 }
 
-                for (int z = 0; z < summary.Zones.Count; z++)
+                for (int t = 0; t < summary.Themes.Count; t++)
                 {
-                    AcceptedZone zone = summary.Zones[z];
-                    if (zone.Reading == null) continue;
-
-                    for (int t = 0; t < zone.Reading.Themes.Count; t++)
-                    {
-                        ThemeRowReading theme = zone.Reading.Themes[t];
-                        StringBuilder flags = new StringBuilder();
-                        for (int k = 0; k < theme.FlagKeys.Count; k++)
-                        {
-                            if (k > 0) flags.Append(' ');
-                            flags.Append(theme.FlagKeys[k]).Append('=').Append(theme.FlagValues[k]);
-                        }
-                        sb.AppendLine(Row("THEME", summary.Period, zone.Zone, zone.Version, "T6", "", theme.Title,
-                                          flags.ToString(), "не сводится", "", "", "", "", "", "", "", "",
-                                          zone.Reading.FileName, Hashing.Short(zone.Reading.Sha256, 8),
-                                          "раздел 3.2 автоматически не сводится"));
-                    }
+                    ThemeEntry theme = summary.Themes[t];
+                    string marks = theme.Categories.Count == 0
+                        ? "без отметок «+»: строка сохранена"
+                        : "отметки «+»: " + string.Join("; ", theme.Categories.ToArray());
+                    sb.AppendLine(Row("THEME", summary.Period, theme.Zone, theme.Version, "T6", "", theme.Title,
+                                      string.Join("; ", theme.Categories.ToArray()), "перенесено", theme.TitleRaw,
+                                      "", "", "", "", "", "", "",
+                                      theme.File, theme.ShaShort,
+                                      "раздел 3.2, строка " + theme.Row.ToString() + "; " + marks));
                 }
 
                 List<Issue> all = new List<Issue>();

@@ -85,6 +85,20 @@ namespace Topr.Core
     /// The pilot summary. It is ALWAYS a test summary: there is no approved additivity map,
     /// so sums over matching quantitative fields are marked as test-only everywhere.
     /// </summary>
+    /// <summary>One theme of section 3.2 from one accepted source, with the «+» categories of its row.</summary>
+    public sealed class ThemeEntry
+    {
+        public string Zone = string.Empty;
+        public string Version = string.Empty;
+        public string File = string.Empty;
+        public string ShaShort = string.Empty;
+        public int Row;
+        public string Title = string.Empty;
+        public string TitleRaw = string.Empty;
+        public readonly List<string> CategoryKeys = new List<string>();
+        public readonly List<string> Categories = new List<string>();
+    }
+
     public sealed class PilotSummary
     {
         public string Period = string.Empty;
@@ -95,6 +109,12 @@ namespace Topr.Core
 
         public readonly List<FieldAggregate> Fields = new List<FieldAggregate>();
         public readonly List<AcceptedZone> Zones = new List<AcceptedZone>();
+
+        /// <summary>
+        /// Section 3.2 themes: one entry per source and theme, in the order of the accepted zones and of their rows.
+        /// Not deduplicated: the same theme from two sources is two lines, each with its own file.
+        /// </summary>
+        public readonly List<ThemeEntry> Themes = new List<ThemeEntry>();
         public readonly IssueList Issues = new IssueList();
 
         public int PositionsTotal;
@@ -159,6 +179,7 @@ namespace Topr.Core
             sb.Append(", структурно объединённых ").Append(NaPositions).Append(")");
             sb.Append("; позиций с данными: ").Append(FieldsWithSum);
             sb.Append(" из ").Append(SummablePositions);
+            sb.Append("; тем раздела 3.2 перенесено: ").Append(Themes.Count);
             return sb.ToString();
         }
     }
@@ -186,6 +207,28 @@ namespace Topr.Core
             }
 
             for (int i = 0; i < zones.Count; i++) summary.Zones.Add(zones[i]);
+
+            for (int z = 0; z < zones.Count; z++)
+            {
+                AcceptedZone zone = zones[z];
+                if (zone == null || zone.Reading == null) continue;
+
+                for (int t = 0; t < zone.Reading.Themes.Count; t++)
+                {
+                    ThemeRowReading theme = zone.Reading.Themes[t];
+                    ThemeEntry entry = new ThemeEntry();
+                    entry.Zone = zone.Zone;
+                    entry.Version = zone.Version;
+                    entry.File = zone.Reading.FileName;
+                    entry.ShaShort = Hashing.Short(zone.Reading.Sha256, 8);
+                    entry.Row = theme.Row;
+                    entry.Title = theme.Title;
+                    entry.TitleRaw = theme.TitleRaw;
+                    entry.CategoryKeys.AddRange(theme.CategoryKeys);
+                    entry.Categories.AddRange(theme.Categories);
+                    summary.Themes.Add(entry);
+                }
+            }
 
             List<TableModel> numeric = template.NumericTables;
             for (int t = 0; t < numeric.Count; t++)

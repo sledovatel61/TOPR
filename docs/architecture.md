@@ -13,7 +13,7 @@ DOCX шаблона ─┐
               │      DetectHeaderRows / DetectDataStart / Columns / Rows
               │
               ├─ TemplateExtractor ── каноническая модель формы (TemplateModel)
-              │      T1 служебная, T2..T5 числовые, T6 = 3.2 (не сводится)
+              │      T1 служебная, T2..T5 числовые, T6 = 3.2 (переносится списком)
               │
               ├─ ReportReader ── отчёт против канонической модели → ZoneReading
               │      каждый CellReading имеет состояние: число / явный 0 / пусто /

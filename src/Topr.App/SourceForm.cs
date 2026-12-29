@@ -122,7 +122,7 @@ namespace Topr.App
 
             if (reading.Themes.Count > 0)
             {
-                sb.AppendLine("Раздел 3.2 (темы, знак «+») — только просмотр, без автосведения:");
+                sb.AppendLine("Раздел 3.2 (темы, знак «+») — переносится в свод по категориям:");
                 for (int i = 0; i < reading.Themes.Count; i++)
                 {
                     ThemeRowReading theme = reading.Themes[i];

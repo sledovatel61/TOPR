@@ -11,13 +11,15 @@ namespace Topr.Core
         public bool Ok;
         public string Error = string.Empty;
         public int Written;
+        /// <summary>Rows written for section 3.2 (one per theme and source).</summary>
+        public int ThemeRows;
         public string Path = string.Empty;
         public readonly IssueList Issues = new IssueList();
     }
 
     /// <summary>
-    /// Writes results into a COPY of the approved template. Service rows, headers, block titles
-    /// and section 3.2 are never modified; only numeric data cells receive values.
+    /// Writes results into a COPY of the approved template. Service rows, headers and block titles
+    /// are never modified; numeric data cells receive values; section 3.2 gets one row per theme.
     /// </summary>
     public static class DocxExporter
     {
@@ -75,10 +77,18 @@ namespace Topr.Core
                 result.Written++;
             }
 
+            string themesError = FillThemes(document, model, summary, result);
+            if (themesError != null)
+            {
+                result.Error = themesError;
+                return result;
+            }
+
             AddMarker(document, summary.MarkerLine + ". " + summary.Describe());
 
             result.Issues.Add(Severity.Info, "export-untouched",
-                "служебные строки, шапки, заголовки блоков и раздел 3.2 не изменялись", outPath);
+                "служебные строки, шапки и заголовки блоков не изменялись; раздел 3.2 записан строками тем: " +
+                result.ThemeRows.ToString(CultureInfo.InvariantCulture), outPath);
 
             if (!DocxIO.SaveAsNewDocument(templatePath, document, outPath, out error))
             {
@@ -238,10 +248,120 @@ namespace Topr.Core
 
             XElement newRun = new XElement(w + "r");
             if (rPr != null) newRun.Add(new XElement(rPr));
-            XElement t = new XElement(w + "t", text);
-            t.SetAttributeValue(DocxIO.Xml + "space", "preserve");
-            newRun.Add(t);
+            AppendRunText(newRun, text ?? string.Empty, w);
             first.Add(newRun);
+        }
+
+        /// <summary>
+        /// Section 3.2 in the copy: every theme of the summary becomes one row, cloned from the blank's own data row
+        /// (same formatting, same cell layout). The header rows and the six tables stay as they are. Returns an error
+        /// text, or null when the rows were written.
+        /// </summary>
+        private static string FillThemes(XDocument document, TemplateModel model, PilotSummary summary, ExportResult result)
+        {
+            TableModel canon = model.ThemesTable;
+            if (canon == null) return "в шаблоне нет раздела 3.2: строки тем некуда записать";
+
+            string error;
+            List<GridTable> grids = GridTable.ReadBodyTables(document, out error);
+            if (grids == null || error != null) return "раздел 3.2: " + (error ?? "таблицы не прочитаны");
+
+            GridTable grid = null;
+            for (int i = 0; i < grids.Count; i++)
+            {
+                if (grids[i].BodyIndex == canon.BodyIndex) { grid = grids[i]; break; }
+            }
+            if (grid == null) return "раздел 3.2 не найден в копии шаблона";
+
+            int headerRows = canon.HeaderRowCount;
+            if (headerRows <= 0 || grid.Rows.Count <= headerRows) return "в разделе 3.2 нет строки-шаблона для тем";
+
+            GridRow templateRow = grid.Rows[grid.Rows.Count - 1];
+            for (int c = 0; c < templateRow.Cells.Count; c++)
+            {
+                if (templateRow.Cells[c].Merge != VMergeKind.None)
+                {
+                    return "строка-шаблон раздела 3.2 содержит объединённые по вертикали ячейки; перенос тем остановлен";
+                }
+            }
+
+            GridCell titleCell = templateRow.CellAt(0);
+            if (titleCell == null) return "в строке-шаблоне раздела 3.2 нет клетки названия темы";
+
+            int[] columnCell = new int[canon.Columns.Count];
+            for (int k = 0; k < canon.Columns.Count; k++)
+            {
+                GridCell cell = templateRow.CellAt(canon.Columns[k].GridStart);
+                if (cell == null) return "в строке-шаблоне раздела 3.2 нет клетки графы «" + canon.Columns[k].Display + "»";
+                columnCell[k] = cell.CellIndex;
+            }
+
+            // An empty theme list still leaves one empty row, so the table keeps its shape.
+            int rowCount = Math.Max(1, summary.Themes.Count);
+            List<XElement> newRows = new List<XElement>();
+            for (int i = 0; i < rowCount; i++)
+            {
+                ThemeEntry theme = i < summary.Themes.Count ? summary.Themes[i] : null;
+                XElement tr = new XElement(templateRow.Node);
+                List<XElement> cells = new List<XElement>(tr.Elements(DocxIO.W + "tc"));
+
+                SetCellText(cells[titleCell.CellIndex], theme == null ? string.Empty : theme.TitleRaw);
+                for (int k = 0; k < canon.Columns.Count; k++)
+                {
+                    bool marked = theme != null && theme.CategoryKeys.Contains(canon.Columns[k].Key);
+                    SetCellText(cells[columnCell[k]], marked ? FlagMark.Plus : string.Empty);
+                }
+                newRows.Add(tr);
+            }
+
+            for (int r = grid.Rows.Count - 1; r >= headerRows; r--) grid.Rows[r].Node.Remove();
+
+            XElement anchor = grid.Rows[headerRows - 1].Node;
+            for (int i = 0; i < newRows.Count; i++)
+            {
+                anchor.AddAfterSelf(newRows[i]);
+                anchor = newRows[i];
+            }
+
+            result.ThemeRows = summary.Themes.Count;
+            return null;
+        }
+
+        /// <summary>Writes text into a run: line breaks and tabs become w:br and w:tab, so the report's layout survives.</summary>
+        private static void AppendRunText(XElement run, string text, XNamespace w)
+        {
+            if (text.Length == 0)
+            {
+                run.Add(TextElement(w, string.Empty));
+                return;
+            }
+
+            StringBuilder piece = new StringBuilder();
+            for (int i = 0; i < text.Length; i++)
+            {
+                char ch = text[i];
+                if (ch == '\n' || ch == '\t')
+                {
+                    if (piece.Length > 0)
+                    {
+                        run.Add(TextElement(w, piece.ToString()));
+                        piece.Clear();
+                    }
+                    run.Add(new XElement(w + (ch == '\n' ? "br" : "tab")));
+                }
+                else
+                {
+                    piece.Append(ch);
+                }
+            }
+            if (piece.Length > 0) run.Add(TextElement(w, piece.ToString()));
+        }
+
+        private static XElement TextElement(XNamespace w, string value)
+        {
+            XElement t = new XElement(w + "t", value);
+            t.SetAttributeValue(DocxIO.Xml + "space", "preserve");
+            return t;
         }
 
         /// <summary>Adds a visible marker paragraph at the end of the body (never replaces content).</summary>
