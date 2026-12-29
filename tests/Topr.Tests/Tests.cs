@@ -96,7 +96,7 @@ namespace Topr.Tests
             Run("29. Полоса разделов по ширине именованных граф, а не по tblGrid: хвост 1/3 не назначается графе", TestBandByNamedWidth);
             Run("30. Сдвиг границ шапки и данных: 2→2 внутри совпадающего диапазона сопоставляется по порядку", TestShiftedPairTwoByTwo);
             Run("31. Одна физическая ячейка на две графы при сдвиге: без сопоставления, обе графы блокируются", TestShiftedBlockedWhenMerged);
-            Run("32. Отметка без цифр («/») в числовой ячейке: пропуск с исходным текстом в протоколе, не ноль, не блок", TestDigitFreeMarkSkipped);
+            Run("32. Отметка без цифр («/»): пропуск с текстом в протоколе, не ноль; свод неполный только если у поля нет значения", TestDigitFreeMarkSkipped);
             Run("33. Запись с цифрами и ошибкой («7/») остаётся неизвестной и блокирует", TestDigitBearingMistakeBlocks);
             Run("34. Текст без цифр («abc» и «/») пропускается в обоих режимах, не блокирует, протокол сохраняет текст", TestDigitFreeTextSkippedBothModes);
             Run("35. Одно неподтверждённое число: блокирует отдельно, подтверждается только точная позиция, свод НЕПОЛНЫЙ", TestIsolatedConfirmedByField);
@@ -1795,10 +1795,12 @@ namespace Topr.Tests
             string folder = Folder("mark-skip");
             string template = MakeTemplate(folder);
 
-            // The first value of every row is a digit-free mark «/»; everything else is 2.
+            // A. Every «/» has a number in the other zone: the mark is skipped (not zero, not counted), the summary is NOT incomplete.
             string inDir = Folder("mark-in");
-            Func<int, int, int, string> values = delegate (int t, int r, int o) { return o == 0 ? "/" : "2"; };
-            SyntheticDocx.Save(Path.Combine(inDir, "Зона 1.docx"), "Синтетический бланк", SyntheticForm.Build(), values);
+            Func<int, int, int, string> withMark = delegate (int t, int r, int o) { return o == 0 ? "/" : "2"; };
+            Func<int, int, int, string> numbers = delegate (int t, int r, int o) { return "5"; };
+            SyntheticDocx.Save(Path.Combine(inDir, "Зона 1.docx"), "Синтетический бланк", SyntheticForm.Build(), withMark);
+            SyntheticDocx.Save(Path.Combine(inDir, "Зона 2.docx"), "Синтетический бланк", SyntheticForm.Build(), numbers);
 
             QuickRunRequest request = new QuickRunRequest();
             request.TemplatePath = template;
@@ -1808,7 +1810,8 @@ namespace Topr.Tests
             QuickRunResult result = QuickRun.Run(request);
 
             Check.True(result.Built, "отметка «/» не блокирует свод: " + ProblemsText(result));
-            Check.Contains(result.StatusLine, "НЕПОЛНЫЙ", "свод помечен неполным, а не скрыт");
+            Check.False(result.StatusLine.Contains("НЕПОЛНЫЙ"), "одинокая «/» при значении в другой зоне не делает свод неполным");
+            Check.Contains(result.StatusLine, "пропущены", "в статусе сказано, что отметка пропущена");
             Check.True(result.ProtocolPath.Length > 0 && File.Exists(result.ProtocolPath), "протокол записан");
             if (result.ProtocolPath.Length == 0 || !File.Exists(result.ProtocolPath)) return;
 
@@ -1816,6 +1819,19 @@ namespace Topr.Tests
             Check.Contains(protocol, "SKIPPED;", "в протоколе есть строка пропуска");
             Check.Contains(protocol, ";/;", "исходный текст «/» сохранён в протоколе");
             Check.Contains(protocol, "не ноль", "причина записана");
+
+            // B. A field with only «/» and no number in any zone has no total: it stays empty and the summary is incomplete.
+            string onlyIn = Folder("mark-only");
+            Func<int, int, int, string> onlyMark = delegate (int t, int r, int o) { return o == 0 ? "/" : "2"; };
+            SyntheticDocx.Save(Path.Combine(onlyIn, "Зона 1.docx"), "Синтетический бланк", SyntheticForm.Build(), onlyMark);
+            QuickRunRequest only = new QuickRunRequest();
+            only.TemplatePath = template;
+            only.InputFolder = onlyIn;
+            only.OutputFolder = Folder("mark-only-out");
+            only.PeriodLabel = "p";
+            QuickRunResult onlyRes = QuickRun.Run(only);
+            Check.True(onlyRes.Built, "поле без значения не блокирует, а делает свод неполным: " + ProblemsText(onlyRes));
+            Check.Contains(onlyRes.StatusLine, "НЕПОЛНЫЙ", "поле только с «/» — свод неполный, ноль не подставлен");
         }
 
         private static void TestDigitBearingMistakeBlocks()

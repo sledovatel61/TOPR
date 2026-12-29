@@ -1800,7 +1800,7 @@ namespace Topr.Core
             if (!IsValueText(raw))
             {
                 reading.State = ValueState.SkippedText;
-                reading.Note = "в числовой ячейке нет цифр: пропущено; не ноль и не дробь, свод неполный";
+                reading.Note = "в числовой ячейке нет цифр: пропущено; не ноль и не дробь, в сумму не входит";
                 return reading;
             }
 

@@ -85,7 +85,7 @@ namespace Topr.Core
                         sb.AppendLine(Row("SKIPPED", summary.Period, value.Zone, value.Version, f.TableKey, f.Block,
                                           f.RowDisplay, f.ColumnDisplay, "пропущено", value.Raw,
                                           "", "", "", "", "", "", "", value.File, value.ShaShort,
-                                          "в числовой ячейке нет цифр: не ноль и не дробь; свод НЕПОЛНЫЙ"));
+                                          "в числовой ячейке нет цифр: не ноль и не дробь; в сумму не входит"));
                     }
                 }
 

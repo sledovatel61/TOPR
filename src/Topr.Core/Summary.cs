@@ -132,7 +132,8 @@ namespace Topr.Core
         /// <summary>Summable positions with no value in any accepted zone: the total stays empty.</summary>
         public int NoValuePositions;
 
-        /// <summary>Summable positions where some zone holds only a digit-free mark («/»): skipped, never zero.</summary>
+        /// <summary>Summable positions where some zone holds only a digit-free mark («/»): skipped, never zero.
+        /// Listed in the protocol; by itself it does not make the summary incomplete.</summary>
         public int SkippedPositions;
 
         /// <summary>
@@ -142,12 +143,12 @@ namespace Topr.Core
         public readonly List<IsolatedCell> ExcludedIsolated = new List<IsolatedCell>();
 
         /// <summary>
-        /// True when some summable position has no total, a mark was skipped, or a field was excluded.
-        /// Empty recognised cells count as 0 and do not make the summary incomplete.
+        /// True when some summable position has no total, or a field was excluded. Empty recognised cells count as 0
+        /// and a skipped digit-free mark does not count, so neither makes the summary incomplete by itself.
         /// </summary>
         public bool Incomplete
         {
-            get { return NoValuePositions > 0 || SkippedPositions > 0 || ExcludedIsolated.Count > 0; }
+            get { return NoValuePositions > 0 || ExcludedIsolated.Count > 0; }
         }
 
         public const bool AdditivityApproved = false;
@@ -347,8 +348,7 @@ namespace Topr.Core
             {
                 summary.Issues.Add(Severity.Warning, "summary-incomplete",
                     "свод НЕПОЛНЫЙ: позиций без значения (нет ни числа, ни пустой ячейки; ноль не подставлен) — " +
-                    summary.NoValuePositions + "; позиций с нецифровой отметкой (пропущено, не ноль) — " +
-                    summary.SkippedPositions + "; исключённых полей — " + summary.ExcludedIsolated.Count +
+                    summary.NoValuePositions + "; исключённых полей — " + summary.ExcludedIsolated.Count +
                     ". Подробности — в протоколе.", string.Empty);
             }
 
@@ -358,6 +358,13 @@ namespace Topr.Core
                     "у " + isolatedOnly + " позиций(и) есть только изолированные значения (не числа, " +
                     "отсутствующие строки/колонки или другие объединения). Они НЕ суммируются и НЕ заменены нулём: " +
                     "их нужно разобрать в источниках цифр.", string.Empty);
+            }
+
+            if (summary.SkippedPositions > 0)
+            {
+                summary.Issues.Add(Severity.Info, "skipped-marks",
+                    "у " + summary.SkippedPositions + " позиций(и) стоит нецифровая отметка («/», «abc»): она не ноль и не дробь, " +
+                    "в сумму не входит; сырой текст — в протоколе (SKIPPED). Из-за неё свод не помечается неполным.", string.Empty);
             }
 
             if (zeroFromEmpty > 0)

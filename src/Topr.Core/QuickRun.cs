@@ -250,8 +250,8 @@ namespace Topr.Core
             string outPath = UniqueOutputPath(request.OutputFolder, baseName);
             string protocolPath = null;
 
-            // An incomplete summary, recognised empty cells (taken as 0) and ignored trailers come with a protocol.
-            if (summary.Incomplete || summary.EmptyPositions > 0 || CountIgnored(set) > 0)
+            // An incomplete summary, recognised empty cells (taken as 0), skipped marks and ignored trailers come with a protocol.
+            if (summary.Incomplete || summary.EmptyPositions > 0 || summary.SkippedPositions > 0 || CountIgnored(set) > 0)
             {
                 protocolPath = UniqueProtocolPath(request.OutputFolder, baseName);
                 string protocolError;
@@ -285,8 +285,11 @@ namespace Topr.Core
             if (summary.Incomplete)
             {
                 result.StatusLine += "Свод НЕПОЛНЫЙ: позиций без значения — " + summary.NoValuePositions +
-                                     " (ноль не подставлен), нецифровых отметок — " + summary.SkippedPositions +
-                                     ", исключённых полей — " + summary.ExcludedIsolated.Count + ". ";
+                                     " (ноль не подставлен), исключённых полей — " + summary.ExcludedIsolated.Count + ". ";
+            }
+            if (summary.SkippedPositions > 0)
+            {
+                result.StatusLine += "Нецифровые отметки пропущены (не ноль, в сумму не входят): " + summary.SkippedPositions + ". ";
             }
             if (summary.EmptyPositions > 0)
             {
