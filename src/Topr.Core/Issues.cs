@@ -19,6 +19,9 @@ namespace Topr.Core
         public string Message;
         public string Where;
 
+        /// <summary>Physical place in the file when the reader knows it; null for file-level issues.</summary>
+        public SourceRef Source;
+
         public Issue(Severity severity, string code, string message, string where)
         {
             Severity = severity;
@@ -62,6 +65,13 @@ namespace Topr.Core
         public void Add(Severity severity, string code, string message, string where)
         {
             Add(new Issue(severity, code, message, where));
+        }
+
+        public void Add(Severity severity, string code, string message, string where, SourceRef source)
+        {
+            Issue issue = new Issue(severity, code, message, where);
+            issue.Source = source;
+            Add(issue);
         }
 
         public bool HasErrors

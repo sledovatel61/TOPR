@@ -180,6 +180,7 @@ namespace Topr.App
             _btnOpenFolder.Click += delegate { OpenFolder(_inputFolder); };
             _btnRun.Click += OnRun;
             _btnOpenSummary.Click += OnOpenSummary;
+            _list.MouseDoubleClick += OnListDoubleClick;
 
             Load += delegate
             {
@@ -417,6 +418,7 @@ namespace Topr.App
             {
                 _lblStatus.Text = result.StatusLine;
                 _lblStatus.ForeColor = Color.DarkGreen;
+                _list.Columns[1].Text = "Что";
                 for (int i = 0; i < result.Sources.Count; i++)
                 {
                     AddRow(result.Sources[i].FileName, "включён как «" + result.Sources[i].Label + "»", string.Empty);
@@ -432,10 +434,11 @@ namespace Topr.App
                     ? "Свод не создан."
                     : result.StatusLine;
                 _lblStatus.ForeColor = Color.DarkRed;
+                _list.Columns[1].Text = "Что (двойной щелчок — подробности)";
                 for (int i = 0; i < result.Problems.Count; i++)
                 {
                     QuickProblem p = result.Problems[i];
-                    AddRow(string.IsNullOrEmpty(p.FileName) ? "(папка или бланк)" : p.FileName, p.Problem, p.Action);
+                    AddRow(string.IsNullOrEmpty(p.FileName) ? "(папка или бланк)" : p.FileName, p.Problem, p.Action).Tag = p;
                 }
                 _lastOutput = string.Empty;
                 _btnOpenSummary.Visible = false;
@@ -443,17 +446,28 @@ namespace Topr.App
             _list.EndUpdate();
         }
 
-        private void AddRow(string first, string second, string third)
+        private ListViewItem AddRow(string first, string second, string third)
         {
             ListViewItem item = new ListViewItem(first);
             item.SubItems.Add(second);
             item.SubItems.Add(third);
             _list.Items.Add(item);
+            return item;
+        }
+
+        /// <summary>Double-click on a blocking line: its full text, its place in the file, and the way to find it.</summary>
+        private void OnListDoubleClick(object sender, MouseEventArgs e)
+        {
+            ListViewItem item = _list.GetItemAt(e.X, e.Y);
+            QuickProblem problem = item == null ? null : item.Tag as QuickProblem;
+            if (problem == null) return;
+            ProblemForm.ShowProblem(this, problem, _inputFolder);
         }
 
         private void ResetResult(string status)
         {
             _list.Items.Clear();
+            _list.Columns[1].Text = "Что";
             _lastOutput = string.Empty;
             _btnOpenSummary.Visible = false;
             _lblStatus.Text = status;

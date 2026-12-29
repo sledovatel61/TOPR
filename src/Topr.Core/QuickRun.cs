@@ -38,6 +38,12 @@ namespace Topr.Core
         public string FileName = string.Empty;
         public string Problem = string.Empty;
         public string Action = string.Empty;
+
+        /// <summary>
+        /// Where it is in the file, as Word counts it (table, physical row, cell, raw text). Null when the reader knows no
+        /// place: a file-level problem, or a missing item whose coordinate would have to be invented.
+        /// </summary>
+        public SourceRef Where;
     }
 
     /// <summary>One report that went into the summary, with the label it is shown under.</summary>
@@ -443,7 +449,8 @@ namespace Topr.Core
             {
                 if (reading.Issues[i].Severity != Severity.Error) continue;
                 errors++;
-                Block(result, slot.FileName, reading.Issues[i].Message, "исправьте отчёт по сообщению; исходный файл не изменён");
+                Block(result, slot.FileName, reading.Issues[i].Message, "исправьте отчёт по сообщению; исходный файл не изменён",
+                      reading.Issues[i].Source);
             }
             if (errors > 0) return;
 
@@ -531,7 +538,7 @@ namespace Topr.Core
                               : cell.State == ValueState.InvalidText
                                   ? "исправьте на целое число; если значение неизвестно и не должно учитываться, " +
                                     "исключите именно это поле: --exclude-field \"" + cell.FieldKey + "\" (свод станет НЕПОЛНЫМ)"
-                                  : "исправьте на целое неотрицательное число (0 или больше)");
+                                  : "исправьте на целое неотрицательное число (0 или больше)", cell.Source);
                     shown++;
                 }
                 else
@@ -550,7 +557,7 @@ namespace Topr.Core
                 Issue issue = reading.Issues[i];
                 if (issue.Severity == Severity.Error || IsBlockingWarning(issue.Code))
                 {
-                    Block(result, slot.FileName, issue.Message, "исправьте отчёт и повторите");
+                    Block(result, slot.FileName, issue.Message, "исправьте отчёт и повторите", issue.Source);
                 }
             }
         }
@@ -593,40 +600,33 @@ namespace Topr.Core
         }
 
         /// <summary>
-        /// Every structural problem of an incomplete report, one line each (capped per kind): unmatched rows with their
-        /// physical row and cells, missing and extra columns, and each position with its state, raw value and diagnosis.
+        /// Every structural problem of an incomplete report, one line each (capped per kind), each with its place in the
+        /// file where the reader knows one: unmatched rows with their physical row and cells, missing and extra columns
+        /// (their table), and each position with its state, raw value and diagnosis. A missing row keeps only its table.
         /// </summary>
         private static void AddStructureProblems(ZoneSlot slot, QuickRunResult result, ZoneReading reading)
         {
             string file = slot.FileName;
-            BlockList(result, file, reading.UnmatchedDetails,
+            BlockRefs(result, file, reading.UnmatchedSources,
                       "проверьте подпись строки по бланку; значения в ней не читаются");
+            BlockRefs(result, file, reading.MissingColumnRefs,
+                      "сохраните отчёт по актуальному бланку; колонки не переименовывайте");
+            BlockRefs(result, file, reading.ExtraColumnRefs,
+                      "удалите лишнюю колонку или сохраните отчёт по актуальному бланку");
 
-            List<string> missing = new List<string>();
-            for (int i = 0; i < reading.MissingColumns.Count; i++)
-            {
-                missing.Add("в отчёте нет колонки «" + reading.MissingColumns[i] + "»");
-            }
-            BlockList(result, file, missing, "сохраните отчёт по актуальному бланку; колонки не переименовывайте");
-
-            List<string> extra = new List<string>();
-            for (int i = 0; i < reading.ExtraColumns.Count; i++)
-            {
-                extra.Add("лишняя колонка «" + reading.ExtraColumns[i] + "» (в бланке её нет)");
-            }
-            BlockList(result, file, extra, "удалите лишнюю колонку или сохраните отчёт по актуальному бланку");
-
-            List<string> rows = new List<string>();
+            List<SourceRef> rows = new List<SourceRef>();
             HashSet<string> seenRows = new HashSet<string>();
-            List<string> cells = new List<string>();
+            List<SourceRef> cells = new List<SourceRef>();
             for (int i = 0; i < reading.Cells.Count; i++)
             {
                 CellReading cell = reading.Cells[i];
                 if (cell.State == ValueState.MissingRow)
                 {
                     if (!seenRows.Add(cell.RowKey)) continue;
-                    rows.Add("строка «" + cell.RowDisplay + "» отсутствует в отчёте" +
-                             (cell.Note.Length > 0 ? ": " + cell.Note : string.Empty));
+                    SourceRef row = cell.Source == null ? new SourceRef() : cell.Source.Copy();
+                    row.Text = "строка «" + cell.RowDisplay + "» отсутствует в отчёте" +
+                               (cell.Note.Length > 0 ? ": " + cell.Note : string.Empty);
+                    rows.Add(row);
                     continue;
                 }
                 if (!IsStructuralState(cell.State)) continue;
@@ -635,17 +635,21 @@ namespace Topr.Core
                               CellReading.StateToText(cell.State);
                 if (!string.IsNullOrEmpty(cell.Raw)) text += " («" + cell.Raw + "»)";
                 if (!string.IsNullOrEmpty(cell.Note)) text += " — " + cell.Note;
-                cells.Add(text);
+                SourceRef position = cell.Source == null ? new SourceRef() : cell.Source.Copy();
+                position.Text = text;
+                cells.Add(position);
             }
-            BlockList(result, file, rows, "сохраните отчёт по актуальному бланку: строка должна быть на месте");
-            BlockList(result, file, cells, "исправьте отчёт так, чтобы ячейка совпадала с объединением бланка");
+            BlockRefs(result, file, rows, "сохраните отчёт по актуальному бланку: строка должна быть на месте");
+            BlockRefs(result, file, cells, "исправьте отчёт так, чтобы ячейка совпадала с объединением бланка");
         }
 
-        private static void BlockList(QuickRunResult result, string fileName, List<string> items, string action)
+        /// <summary>One blocking line per item, each with its own place. The place is dropped when there is none.</summary>
+        private static void BlockRefs(QuickRunResult result, string fileName, List<SourceRef> items, string action)
         {
             for (int i = 0; i < items.Count && i < MaxCellProblemsPerFile; i++)
             {
-                Block(result, fileName, items[i], action);
+                SourceRef item = items[i];
+                Block(result, fileName, item.Text, action, item.Table > 0 ? item : null);
             }
             if (items.Count > MaxCellProblemsPerFile)
             {
@@ -695,9 +699,9 @@ namespace Topr.Core
             return code == "foreign-table" || code == "columns-differ" || code == "isolated-values";
         }
 
-        private static void Block(QuickRunResult result, string fileName, string problem, string action)
+        private static void Block(QuickRunResult result, string fileName, string problem, string action, SourceRef where = null)
         {
-            AddNote(result, fileName, problem, action);
+            AddNote(result, fileName, problem, action, where);
             result.HasOtherBlocks = true;
         }
 
@@ -713,12 +717,13 @@ namespace Topr.Core
         }
 
         /// <summary>A blocking line that is not a blocker by itself (a counting line after the listed items).</summary>
-        private static void AddNote(QuickRunResult result, string fileName, string problem, string action)
+        private static void AddNote(QuickRunResult result, string fileName, string problem, string action, SourceRef where = null)
         {
             QuickProblem item = new QuickProblem();
             item.FileName = fileName ?? string.Empty;
             item.Problem = problem ?? string.Empty;
             item.Action = action ?? string.Empty;
+            item.Where = where;
             result.Problems.Add(item);
         }
 
@@ -726,7 +731,7 @@ namespace Topr.Core
         private static void BlockIsolated(QuickRunResult result, string fileName, IsolatedCell cell, string problem, string action)
         {
             result.BlockingIsolated.Add(cell);
-            AddNote(result, fileName, problem, action);
+            AddNote(result, fileName, problem, action, cell.Source);
         }
 
         private static QuickRunResult Finish(QuickRunResult result)

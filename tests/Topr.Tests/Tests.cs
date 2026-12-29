@@ -101,6 +101,8 @@ namespace Topr.Tests
             Run("34. Текст без цифр («abc» и «/») пропускается в обоих режимах, не блокирует, протокол сохраняет текст", TestDigitFreeTextSkippedBothModes);
             Run("35. Одно неподтверждённое число: блокирует отдельно, подтверждается только точная позиция, свод НЕПОЛНЫЙ", TestIsolatedConfirmedByField);
             Run("36. Хвост за подписанной сеткой после полноширинной полосы: проигнорирован, не блокирует, итог не меняет, в протоколе с сырым текстом", TestBandTrailerIgnoredInFilledMode);
+            Run("37. Место проблемы: физический номер таблицы (не T#) при лишней таблице, строка, подпись, ячейка, сырой текст", TestSourceLocationPhysical);
+            Run("38. Пропавшая строка: указана только таблица; Word без файла не даёт страницу", TestMissingRowLocated);
 
             Console.WriteLine();
             Console.WriteLine("Пройдено проверок: " + Check.Passed + ", ошибок: " + Check.Failures.Count);
@@ -1745,6 +1747,134 @@ namespace Topr.Tests
             string dirtyFields = FieldLines(dirtyRes.ProtocolPath);
             Check.True(cleanFields.Length > 0, "в чистом протоколе есть строки полей");
             Check.Equal(cleanFields, dirtyFields, "хвост не меняет ни одного поля итога (ноль не подставлен)");
+        }
+
+        // ---------------------------------------------------------------- 37
+        private static void TestSourceLocationPhysical()
+        {
+            string folder = Folder("source-loc");
+            string template = MakeTemplate(folder);
+
+            // The first numeric table of the blank: a plain value row (no spans or merges) with a value after the label.
+            List<TableSpec> blank = SyntheticForm.Build();
+            int table = 1;
+            int row = -1;
+            int col = -1;
+            for (int r = 2; r < blank[table].Rows.Count && row < 0; r++)
+            {
+                RowSpec candidate = blank[table].Rows[r];
+                bool plain = candidate.Cells.Count >= 2 && !candidate.Cells[0].IsValue;
+                for (int c = 0; c < candidate.Cells.Count; c++)
+                {
+                    if (candidate.Cells[c].Span != 1 || candidate.Cells[c].Merge != null) plain = false;
+                }
+                if (!plain) continue;
+                for (int c = 1; c < candidate.Cells.Count && row < 0; c++)
+                {
+                    if (candidate.Cells[c].IsValue)
+                    {
+                        row = r;
+                        col = c;
+                    }
+                }
+            }
+            Check.True(row >= 0, "в синтетическом бланке есть простая строка с числовой ячейкой");
+            if (row < 0) return;
+            string label = blank[table].Rows[row].Cells[0].Text;
+
+            // The report: a foreign table placed before the numeric tables. Every later table moves one place down,
+            // so the canonical number (T2 = body table 2) and the physical number in this file (3) differ.
+            List<TableSpec> extra = new List<TableSpec>();
+            SyntheticForm.AddForeignTable(extra);
+            List<TableSpec> report = SyntheticForm.Build();
+            report.Insert(1, extra[0]);
+            int reportTable = table + 1;
+            report[reportTable].Rows[row].Cells[col].Text = "7/";
+
+            string inDir = Folder("source-loc-in");
+            SyntheticDocx.Save(Path.Combine(inDir, "Зона 1.docx"), "Синтетический бланк", report, SyntheticForm.Constant("2"));
+
+            QuickRunRequest request = new QuickRunRequest();
+            request.TemplatePath = template;
+            request.InputFolder = inDir;
+            request.OutputFolder = Folder("source-loc-out");
+            request.PeriodLabel = "p";
+            QuickRunResult result = QuickRun.Run(request);
+            Check.False(result.Built, "нераспознанная ячейка «7/» блокирует свод");
+
+            QuickProblem cellProblem = null;
+            QuickProblem foreignProblem = null;
+            for (int i = 0; i < result.Problems.Count; i++)
+            {
+                QuickProblem p = result.Problems[i];
+                if (p.Where != null && p.Where.Raw == "7/") cellProblem = p;
+                if (p.Problem.IndexOf("вне утверждённого шаблона", StringComparison.Ordinal) >= 0) foreignProblem = p;
+            }
+
+            Check.True(cellProblem != null && cellProblem.Where != null, "проблема ячейки имеет место в файле");
+            if (cellProblem == null || cellProblem.Where == null) return;
+            SourceRef where = cellProblem.Where;
+
+            // The physical table number of this file, not the canonical one of the blank.
+            Check.Equal(table + 2, where.Table, "номер таблицы физический: сдвинут лишней таблицей");
+            Check.True(where.Table != table + 1, "номер не совпадает с каноническим T#");
+            Check.Equal(row + 1, where.Row, "физический номер строки");
+            Check.Equal(col + 1, where.Cell, "физический номер ячейки в строке");
+            Check.Equal(TextNorm.Clean(label), where.RowLabel, "подпись строки для поиска Ctrl+F");
+            Check.Equal("7/", where.Raw, "сырой текст ячейки");
+            Check.Contains(where.Describe(), "таблица " + (table + 2), "описание называет физическую таблицу");
+            Check.Equal(TextNorm.Clean(label), where.FindText(), "текст для Ctrl+F — подпись строки");
+
+            Check.True(foreignProblem != null && foreignProblem.Where != null, "чужая таблица указана по месту");
+            if (foreignProblem != null && foreignProblem.Where != null)
+            {
+                Check.Equal(2, foreignProblem.Where.Table, "чужая таблица стоит второй в файле");
+            }
+        }
+
+        // ---------------------------------------------------------------- 38
+        private static void TestMissingRowLocated()
+        {
+            string folder = Folder("missing-row-loc");
+            string template = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(template);
+
+            // A value row of the first numeric table is removed from the report: the row is missing, its table is known.
+            List<TableSpec> report = SyntheticForm.Build();
+            int table = 1;
+            int removed = -1;
+            for (int r = 2; r < report[table].Rows.Count && removed < 0; r++)
+            {
+                RowSpec candidate = report[table].Rows[r];
+                if (candidate.Cells.Count > 1 && candidate.Cells[1].IsValue) removed = r;
+            }
+            Check.True(removed >= 0, "в синтетическом бланке есть строка для удаления");
+            if (removed < 0) return;
+            report[table].Rows.RemoveAt(removed);
+
+            string path = Path.Combine(folder, "missing-row.docx");
+            SyntheticDocx.Save(path, "Синтетический бланк", report, SyntheticForm.Constant("2"));
+
+            ZoneReading reading = ReportReader.Read(path, model, null);
+            int missing = 0;
+            for (int i = 0; i < reading.Cells.Count; i++)
+            {
+                CellReading cell = reading.Cells[i];
+                if (cell.State != ValueState.MissingRow) continue;
+                missing++;
+                Check.True(cell.Source != null, "пропавшая строка знает свою таблицу");
+                if (cell.Source == null) continue;
+                Check.Equal(table + 1, cell.Source.Table, "пропавшая строка: физическая таблица");
+                Check.Equal(0, cell.Source.Row, "пропавшая строка: номера строки не выдумываем");
+                Check.Equal(0, cell.Source.Cell, "пропавшая строка: ячейки не выдумываем");
+            }
+            Check.True(missing > 0, "пропавшая строка отмечена как MissingRow");
+
+            // Word is not asked for a file that is not there; the answer says why, and gives no page.
+            WordLookup lookup = WordLocator.Find(Path.Combine(folder, "нет-такого-файла.docx"), SourceRef.OfTable(1));
+            Check.Equal(0, lookup.Page, "без файла страница не определяется");
+            Check.True(lookup.Message.Length > 0, "причина отсутствия страницы сказана");
+            Check.Equal(0, WordLocator.Find(path, null).Page, "без координаты страница не определяется");
         }
 
         // ---------------------------------------------------------------- 27

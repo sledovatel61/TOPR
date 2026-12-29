@@ -51,6 +51,9 @@ namespace Topr.Core
         public int GridStart;
         public int GridSpan = 1;
 
+        /// <summary>Physical place of the report cell (table, row, cell as Word counts them); null when there is none.</summary>
+        public SourceRef Source;
+
         public bool Countable
         {
             get { return State == ValueState.Number || State == ValueState.Zero; }
@@ -105,8 +108,13 @@ namespace Topr.Core
 
         /// <summary>One line per unmatched row: its physical row, the header/data choice and its physical cells.</summary>
         public readonly List<string> UnmatchedDetails = new List<string>();
+        /// <summary>The same unmatched rows, each with its physical place in the file (Text = the detail line).</summary>
+        public readonly List<SourceRef> UnmatchedSources = new List<SourceRef>();
         public readonly List<string> ExtraColumns = new List<string>();
         public readonly List<string> MissingColumns = new List<string>();
+        /// <summary>Missing and extra columns with the table they belong to (Text = what is missing).</summary>
+        public readonly List<SourceRef> MissingColumnRefs = new List<SourceRef>();
+        public readonly List<SourceRef> ExtraColumnRefs = new List<SourceRef>();
         public readonly List<ThemeRowReading> Themes = new List<ThemeRowReading>();
         public readonly List<string> Notes = new List<string>();
 
@@ -195,6 +203,7 @@ namespace Topr.Core
         public string RowDisplay = string.Empty;
         public int Column;
         public string Raw = string.Empty;
+        public SourceRef Source;
 
         /// <summary>Stable identity of this field: file, table, row and grid position.</summary>
         public string Signature = string.Empty;
@@ -352,7 +361,7 @@ namespace Topr.Core
                 }
                 zone.Issues.Add(Severity.Warning, "foreign-table",
                     "в документе есть таблица вне утверждённого шаблона (позиция " + (g + 1) + " из " + grids.Count +
-                    "). Её содержимое не читается и не суммируется.", zone.FileName);
+                    "). Её содержимое не читается и не суммируется.", zone.FileName, SourceRef.OfTable(grids[g].BodyIndex));
             }
 
             zone.StructureHash = Hashing.Sha256Text(structHash.ToString());
@@ -483,6 +492,11 @@ namespace Topr.Core
             return CountHits(cols, canon) == canon.Columns.Count;
         }
 
+        private static SourceRef TableRef(GridTable grid, string text)
+        {
+            return SourceRef.OfTable(grid.BodyIndex).WithText(text);
+        }
+
         private static void ReadTable(GridTable grid, TableModel canon, TemplateModel template, ZoneReading zone,
                                       IDictionary<string, string> rowBindings, StringBuilder structHash)
         {
@@ -507,7 +521,7 @@ namespace Topr.Core
                     zone.Issues.Add(Severity.Warning, "columns-differ",
                         canon.TableKey + ": набор колонок отличается от утверждённого шаблона " +
                         "(совпало " + CountHits(cols, canon) + " из " + canon.Columns.Count + "). " +
-                        "Совпавшие колонки читаются, остальные изолируются.", zone.FileName);
+                        "Совпавшие колонки читаются, остальные изолируются.", zone.FileName, SourceRef.OfTable(grid.BodyIndex));
                 }
             }
 
@@ -526,14 +540,18 @@ namespace Topr.Core
                 if (key.Length == 0) continue;
                 if (canon.FindColumn(key) == null)
                 {
-                    if (!zone.ExtraColumns.Contains(key)) zone.ExtraColumns.Add(key);
+                    if (!zone.ExtraColumns.Contains(key))
+                    {
+                        zone.ExtraColumns.Add(key);
+                        zone.ExtraColumnRefs.Add(TableRef(grid, "лишняя колонка «" + key + "» (в бланке её нет)"));
+                    }
                     continue;
                 }
                 if (columnMap.ContainsKey(key))
                 {
                     zone.Issues.Add(Severity.Error, "column-ambiguous",
                         canon.TableKey + ": колонка «" + cols[c].Display + "» встречается в отчёте дважды — " +
-                        "перестановка неоднозначна", zone.FileName);
+                        "перестановка неоднозначна", zone.FileName, SourceRef.OfTable(grid.BodyIndex));
                     continue;
                 }
                 columnMap[key] = cols[c].GridStart;
@@ -544,7 +562,11 @@ namespace Topr.Core
                 ColumnModel cc = canon.Columns[c];
                 if (!columnMap.ContainsKey(cc.Key))
                 {
-                    if (!zone.MissingColumns.Contains(cc.Key)) zone.MissingColumns.Add(cc.Key);
+                    if (!zone.MissingColumns.Contains(cc.Key))
+                    {
+                        zone.MissingColumns.Add(cc.Key);
+                        zone.MissingColumnRefs.Add(TableRef(grid, "в отчёте нет колонки «" + cc.Key + "»"));
+                    }
                 }
             }
 
@@ -594,10 +616,15 @@ namespace Topr.Core
                             zone.UnmatchedRows[shape.Key] = "<строка без подписи>";
                             zone.Issues.Add(Severity.Error, "unlabeled-row",
                                 canon.TableKey + ": строка с числами без подписи не сопоставлена с бланком " +
-                                "и не может быть прочитана однозначно", zone.FileName);
+                                "и не может быть прочитана однозначно", zone.FileName, SourceRef.OfRow(shape.GridRow));
                         }
                     }
-                    if (zone.UnmatchedRows.Count > unmatchedBefore) zone.UnmatchedDetails.Add(UnmatchedDetail(shape, hr, ds, byTemplate));
+                    if (zone.UnmatchedRows.Count > unmatchedBefore)
+                    {
+                        string detail = UnmatchedDetail(shape, hr, ds, byTemplate);
+                        zone.UnmatchedDetails.Add(detail);
+                        zone.UnmatchedSources.Add(SourceRef.OfRow(shape.GridRow).WithText(detail));
+                    }
                     AddUnmatchedOrphans(canon, shape, cols, zone);
                     continue;
                 }
@@ -608,7 +635,7 @@ namespace Topr.Core
                     // punctuation, or a repeated label). Neither may be dropped silently: block the zone.
                     zone.Issues.Add(Severity.Error, "row-collision",
                         canon.TableKey + ": две строки отчёта совпадают с одной строкой шаблона «" +
-                        shape.DisplayPath + "» — нельзя однозначно сопоставить", zone.FileName);
+                        shape.DisplayPath + "» — нельзя однозначно сопоставить", zone.FileName, SourceRef.OfRow(shape.GridRow));
                     continue;
                 }
                 matched[canonRow.Key] = canonRow;
@@ -630,7 +657,7 @@ namespace Topr.Core
                            below.ToString(CultureInfo.InvariantCulture) + " строк(и) ниже. " +
                            "Итог не подставляется и не вычисляется из дочерних строк.";
                 }
-                AddMissingRow(zone, canon, canonRow, ValueState.MissingRow, note);
+                AddMissingRow(zone, canon, canonRow, ValueState.MissingRow, note, SourceRef.OfTable(grid.BodyIndex));
             }
 
             structHash.Append(canon.TableKey).Append(':');
@@ -685,7 +712,7 @@ namespace Topr.Core
                 "строка «" + shape.DisplayPath + "»: после названия строки бланка в ячейке подписи стоит число «" +
                 number + "». Строка не сопоставлена. Число автоматически не отбрасывается: если это значение " +
                 "показателя, оно должно стоять в ячейке значения; если опечатка в подписи, исправьте подпись.",
-                zone.FileName);
+                zone.FileName, SourceRef.OfRow(shape.GridRow));
         }
 
         /// <summary>True when the report's columns are exactly the blank's graphs plus grid columns with no heading.</summary>
@@ -755,7 +782,7 @@ namespace Topr.Core
                 }
                 zone.Issues.Add(Severity.Error, "unnamed-column-text",
                     tableKey + ": текст в колонке сетки без заголовка (ячеек: " + problems.Count.ToString(CultureInfo.InvariantCulture) +
-                    "): " + shown.ToString() + ". Их графа неизвестна — перестановка не выполняется", zone.FileName);
+                    "): " + shown.ToString() + ". Их графа неизвестна — перестановка не выполняется", zone.FileName, SourceRef.OfTable(grid.BodyIndex));
             }
             else if (unnamed > 0)
             {
@@ -984,7 +1011,8 @@ namespace Topr.Core
 
                 if (missingCols.Count == canonCell.Columns.Count)
                 {
-                    AddMissingCell(zone, canon, canonRow, canonCell, ValueState.MissingColumn, "колонки нет в отчёте");
+                    AddMissingCell(zone, canon, canonRow, canonCell, ValueState.MissingColumn, "колонки нет в отчёте",
+                                   SourceRef.OfRow(shape.GridRow));
                     continue;
                 }
 
@@ -1020,7 +1048,8 @@ namespace Topr.Core
                 if (canonCell.StructuralNa)
                 {
                     AddMissingCell(zone, canon, canonRow, canonCell, ValueState.MergeMismatch,
-                        "в отчёте это объединение разбито на отдельные ячейки");
+                        "в отчёте это объединение разбито на отдельные ячейки",
+                                       SourceRef.OfRow(shape.GridRow));
                     continue;
                 }
 
@@ -1030,7 +1059,8 @@ namespace Topr.Core
                     zone.Cells.Add(MergeDiagnosis(canon, canonRow, canonCell, shape, cols));
                     continue;
                 }
-                AddMissingCell(zone, canon, canonRow, canonCell, ValueState.MissingCell, "ячейки нет в отчёте");
+                AddMissingCell(zone, canon, canonRow, canonCell, ValueState.MissingCell, "ячейки нет в отчёте",
+                                   SourceRef.OfRow(shape.GridRow));
             }
 
             for (int i = 0; i < reportKeys.Count; i++)
@@ -1054,6 +1084,7 @@ namespace Topr.Core
                 reading.ColumnDisplay = reportKeys[i];
                 reading.FieldKey = canon.TableKey + "|" + canonRow.Key + "|" + reportKeys[i];
                 reading.Raw = TextNorm.Clean(orphanCells[0].Text);
+                reading.Source = SourceRef.OfCell(orphanCells[0]);
                 reading.State = ValueState.Unmapped;
                 reading.Note = "в отчёте есть значение в позиции, которой нет в утверждённом шаблоне";
                 if (reading.Raw.Length > 0) zone.Cells.Add(reading);
@@ -1388,6 +1419,7 @@ namespace Topr.Core
                                                   RowShape shape, List<ColumnModel> cols)
         {
             CellReading reading = MakeReading(canon, canonRow, canonCell, null, ValueState.MergeMismatch);
+            reading.Source = SourceRef.OfRow(shape.GridRow);
 
             List<string> heads = new List<string>();
             int start = int.MaxValue;
@@ -1493,7 +1525,7 @@ namespace Topr.Core
                     {
                         zone.Issues.Add(Severity.Error, "band-trailer-text",
                             tableKey + ": " + display + ": текст за пределами сетки «" + raw + "» — его графа не определена",
-                            zone.FileName);
+                            zone.FileName, SourceRef.OfRow(row));
                     }
                 }
             }
@@ -1517,6 +1549,7 @@ namespace Topr.Core
             if (filled.Count == 1) return ReadValue(canon, canonRow, canonCell, filled[0]);
 
             CellReading reading = MakeReading(canon, canonRow, canonCell, cells[0], ValueState.MergeMismatch);
+            reading.Source = SourceRef.OfRow(cells[0].Row);
             List<string> raws = new List<string>();
             for (int i = 0; i < filled.Count; i++) raws.Add(TextNorm.Clean(filled[i].Text));
             reading.Raw = string.Join(" | ", raws.ToArray());
@@ -1555,6 +1588,7 @@ namespace Topr.Core
             item.RowDisplay = rowDisplay;
             item.Column = cell.ColumnStart;
             item.Raw = raw;
+            item.Source = SourceRef.OfCell(cell);
             item.Signature = zone.FileName + "|" + tableKey + "|" + rowKey + "|" +
                              cell.ColumnStart.ToString(CultureInfo.InvariantCulture);
             zone.Orphans.Add(item);
@@ -1626,22 +1660,25 @@ namespace Topr.Core
             reading.State = state;
             reading.GridStart = reportCell == null ? canonCell.GridStart : reportCell.ColumnStart;
             reading.GridSpan = reportCell == null ? canonCell.GridSpan : reportCell.ColumnSpan;
+            reading.Source = reportCell == null ? null : SourceRef.OfCell(reportCell);
             return reading;
         }
 
         private static void AddMissingCell(ZoneReading zone, TableModel canon, RowModel canonRow, CellModel canonCell,
-                                           ValueState state, string note)
+                                           ValueState state, string note, SourceRef source)
         {
             CellReading reading = MakeReading(canon, canonRow, canonCell, null, state);
             reading.Note = note;
+            reading.Source = source;
             zone.Cells.Add(reading);
         }
 
-        private static void AddMissingRow(ZoneReading zone, TableModel canon, RowModel canonRow, ValueState state, string note)
+        private static void AddMissingRow(ZoneReading zone, TableModel canon, RowModel canonRow, ValueState state, string note,
+                                          SourceRef source)
         {
             for (int i = 0; i < canonRow.Cells.Count; i++)
             {
-                AddMissingCell(zone, canon, canonRow, canonRow.Cells[i], state, note);
+                AddMissingCell(zone, canon, canonRow, canonRow.Cells[i], state, note, source == null ? null : source.Copy());
             }
         }
 
@@ -1649,7 +1686,7 @@ namespace Topr.Core
         {
             for (int r = 0; r < canon.Rows.Count; r++)
             {
-                AddMissingRow(zone, canon, canon.Rows[r], ValueState.MissingRow, note);
+                AddMissingRow(zone, canon, canon.Rows[r], ValueState.MissingRow, note, null);
             }
         }
     }

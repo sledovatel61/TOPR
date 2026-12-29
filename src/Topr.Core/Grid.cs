@@ -20,6 +20,9 @@ namespace Topr.Core
         public VMergeKind Merge = VMergeKind.None;
         public string Text = string.Empty;
         public XElement Node;
+        /// <summary>The physical row this cell belongs to, and its 0-based position among the row's w:tc elements.</summary>
+        public GridRow Row;
+        public int CellIndex;
         public bool HasNestedTable;
         public int ParagraphCount;
 
@@ -34,6 +37,8 @@ namespace Topr.Core
     public sealed class GridRow
     {
         public int Index;
+        /// <summary>Body table this row belongs to (0-based, as GridTable.BodyIndex).</summary>
+        public int TableIndex;
         public XElement Node;
         public readonly List<GridCell> Cells = new List<GridCell>();
         public bool IsBandRow;
@@ -102,13 +107,18 @@ namespace Topr.Core
 
                 GridRow row = new GridRow();
                 row.Index = rowIndex;
+                row.TableIndex = bodyIndex;
                 row.Node = tr;
                 int column = 0;
+                int cellNumber = 0;
 
                 foreach (XElement tc in tr.Elements(DocxIO.W + "tc"))
                 {
                     GridCell cell = new GridCell();
                     cell.Node = tc;
+                    cell.Row = row;
+                    cell.CellIndex = cellNumber;
+                    cellNumber++;
                     cell.ColumnStart = column;
                     cell.ColumnSpan = 1;
 
