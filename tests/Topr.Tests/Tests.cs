@@ -90,6 +90,7 @@ namespace Topr.Tests
             Run("23. Текст ячейки: runs склеиваются без пробела, реальные разделители сохраняются", TestCellText);
             Run("24. Лишнее число в подписи и строка-итог: диагноз без подстановки", TestLabelDiagnostics);
             Run("25. Свод по заполненным ячейкам: пустые не нули, НЕПОЛНЫЙ, протокол; неизвестное блокирует", TestFilledCellsOnly);
+            Run("26. Итог без подписи и «0» в подписи: сопоставление по блоку, графам и детям; прочее блокирует", TestTotalAliases);
 
             Console.WriteLine();
             Console.WriteLine("Пройдено проверок: " + Check.Passed + ", ошибок: " + Check.Failures.Count);
@@ -1223,7 +1224,7 @@ namespace Topr.Tests
                 new XElement(w + "p",
                     new XElement(w + "r", new XElement(w + "t", "7")),
                     new XElement(w + "r", new XElement(w + "t", "2"))));
-            Check.Equal("72", Grid.ReadCellText(split), "runs одного абзаца склеиваются без пробела");
+            Check.Equal("72", GridTable.ReadCellText(split), "runs одного абзаца склеиваются без пробела");
 
             // A real tab and a real line break are kept as separators, so «7<tab>2» is not the number 72.
             XElement tabbed = new XElement(w + "tc",
@@ -1231,22 +1232,22 @@ namespace Topr.Tests
                     new XElement(w + "r", new XElement(w + "t", "7")),
                     new XElement(w + "r", new XElement(w + "tab")),
                     new XElement(w + "r", new XElement(w + "t", "2"))));
-            Check.Equal("7\t2", Grid.ReadCellText(tabbed), "настоящая табуляция сохраняется");
+            Check.Equal("7\t2", GridTable.ReadCellText(tabbed), "настоящая табуляция сохраняется");
 
             XElement broken = new XElement(w + "tc",
                 new XElement(w + "p",
                     new XElement(w + "r", new XElement(w + "t", "ИЗ"), new XElement(w + "br")),
                     new XElement(w + "r", new XElement(w + "t", " НИХ"))));
-            Check.Equal("ИЗ\n НИХ", Grid.ReadCellText(broken), "разрыв строки сохраняется, пробел из w:t остаётся");
+            Check.Equal("ИЗ\n НИХ", GridTable.ReadCellText(broken), "разрыв строки сохраняется, пробел из w:t остаётся");
 
             // Two paragraphs: a paragraph boundary is a separator, not part of a number.
             XElement two = new XElement(w + "tc",
                 new XElement(w + "p", new XElement(w + "r", new XElement(w + "t", "7"))),
                 new XElement(w + "p", new XElement(w + "r", new XElement(w + "t", "2"))));
-            Check.Equal("7\n2", Grid.ReadCellText(two), "абзац разделяет текст");
-            Check.True(TextNorm.TryParseCount(Grid.ReadCellText(split), out long joined) && joined == 72,
+            Check.Equal("7\n2", GridTable.ReadCellText(two), "абзац разделяет текст");
+            Check.True(TextNorm.TryParseCount(GridTable.ReadCellText(split), out long joined) && joined == 72,
                        "склеенная ячейка читается как 72");
-            Check.True(!TextNorm.TryParseCount(Grid.ReadCellText(tabbed), out long notNumber),
+            Check.True(!TextNorm.TryParseCount(GridTable.ReadCellText(tabbed), out long notNumber),
                        "7 и 2 через табуляцию не читаются как число");
         }
 
@@ -1327,6 +1328,66 @@ namespace Topr.Tests
             QuickRunResult badRes = QuickRun.Run(bad);
             Check.False(badRes.Built, "нечисловое значение блокирует и в режиме заполненных");
             Check.Contains(ProblemsText(badRes), "abc", "значение названо в списке");
+        }
+
+        // ---------------------------------------------------------------- 26
+        private static string IssueCodes(ZoneReading zone)
+        {
+            List<string> codes = new List<string>();
+            for (int i = 0; i < zone.Issues.Count; i++) codes.Add(zone.Issues[i].Code);
+            return string.Join(", ", codes.ToArray());
+        }
+
+        private static bool HasIssue(ZoneReading zone, string code)
+        {
+            for (int i = 0; i < zone.Issues.Count; i++)
+            {
+                if (zone.Issues[i].Code == code) return true;
+            }
+            return false;
+        }
+
+        private static void TestTotalAliases()
+        {
+            string dir = Folder("alias-tpl");
+            TemplateModel model = TemplateExtractor.Extract(MakeTemplate(dir));
+            Check.True(model != null && model.IsValid, "бланк читается");
+            string inDir = Folder("alias-in");
+
+            // The total of block А without its label: the first row of the block, graphs filled, children unchanged.
+            List<TableSpec> tables = SyntheticForm.Build();
+            SyntheticForm.RenameRow(tables, 1, 2, 0, "");
+            string unlabeled = Path.Combine(inDir, "unlabeled.docx");
+            SyntheticDocx.Save(unlabeled, "Синтетический бланк", tables, SyntheticForm.Constant("2"));
+            ZoneReading a = ReportReader.Read(unlabeled, model, null);
+            Check.True(a.StructureComplete, "итог без подписи сопоставлен: " + IssueCodes(a));
+            Check.True(HasIssue(a, "total-unlabeled-mapped"), "в журнале есть запись о сопоставлении");
+
+            // The known total plus one trailing «0»: normalised, and the 0 is not moved into the numbers.
+            tables = SyntheticForm.Build();
+            SyntheticForm.RenameRow(tables, 1, 2, 0, "ВСЕГО0");
+            string zero = Path.Combine(inDir, "zero.docx");
+            SyntheticDocx.Save(zero, "Синтетический бланк", tables, SyntheticForm.Constant("2"));
+            ZoneReading b = ReportReader.Read(zero, model, null);
+            Check.True(b.StructureComplete, "«0» в подписи нормализован: " + IssueCodes(b));
+            Check.True(HasIssue(b, "label-zero-normalized"), "в журнале записано, что 0 не перенесён");
+
+            // Any other digit is not normalised: blocked, with the diagnosis.
+            tables = SyntheticForm.Build();
+            SyntheticForm.RenameRow(tables, 1, 2, 0, "ВСЕГО5");
+            string five = Path.Combine(inDir, "five.docx");
+            SyntheticDocx.Save(five, "Синтетический бланк", tables, SyntheticForm.Constant("2"));
+            ZoneReading c = ReportReader.Read(five, model, null);
+            Check.False(c.StructureComplete, "«5» в подписи не нормализуется");
+            Check.True(HasIssue(c, "label-number"), "диагноз «число в подписи»");
+
+            // A child row that loses its label collides with its sibling: blocked, nothing dropped silently.
+            tables = SyntheticForm.Build();
+            SyntheticForm.RenameRow(tables, 1, 4, 1, "");
+            string collide = Path.Combine(inDir, "collide.docx");
+            SyntheticDocx.Save(collide, "Синтетический бланк", tables, SyntheticForm.Constant("2"));
+            ZoneReading d = ReportReader.Read(collide, model, null);
+            Check.False(d.StructureComplete, "потерянная подпись дочерней строки блокирует");
         }
     }
 }

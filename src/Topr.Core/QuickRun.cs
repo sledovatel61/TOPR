@@ -403,6 +403,16 @@ namespace Topr.Core
                 return;
             }
 
+            // Every error the reader found blocks the report, whatever else is readable (collisions, ambiguity, unknown labels).
+            int errors = 0;
+            for (int i = 0; i < reading.Issues.Count; i++)
+            {
+                if (reading.Issues[i].Severity != Severity.Error) continue;
+                errors++;
+                Block(result, slot.FileName, reading.Issues[i].Message, "исправьте отчёт по сообщению; исходный файл не изменён");
+            }
+            if (errors > 0) return;
+
             if (!reading.StructureComplete)
             {
                 Block(result, slot.FileName, "структура отличается от бланка: " + StructureDetails(reading),

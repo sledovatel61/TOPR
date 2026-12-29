@@ -302,6 +302,14 @@ namespace Topr.Core
             for (int g = 0; g < grids.Count; g++)
             {
                 if (used[g]) continue;
+                if (IsThemesTableHeader(grids[g]))
+                {
+                    // Section 3.2 themes list placed outside the blank: never summed, so it must not block the numbers.
+                    zone.Issues.Add(Severity.Warning, "themes-manual",
+                        "таблица тем вне бланка («Название темы»): помечена для ручной обработки; её значения " +
+                        "не сводятся и не блокируют числовые таблицы.", zone.FileName);
+                    continue;
+                }
                 zone.Issues.Add(Severity.Warning, "foreign-table",
                     "в документе есть таблица вне утверждённого шаблона (позиция " + (g + 1) + " из " + grids.Count +
                     "). Её содержимое не читается и не суммируется.", zone.FileName);
@@ -438,15 +446,30 @@ namespace Topr.Core
             bool exact;
             ResolveColumns(grid, canon, out cols, out hr, out ds, out exact);
 
+            bool columnsCovered = exact;
             if (!exact)
             {
-                zone.Issues.Add(Severity.Warning, "columns-differ",
-                    canon.TableKey + ": набор колонок отличается от утверждённого шаблона " +
-                    "(совпало " + CountHits(cols, canon) + " из " + canon.Columns.Count + "). " +
-                    "Совпавшие колонки читаются, остальные изолируются.", zone.FileName);
+                if (IsUnnamedGridOnly(cols, canon))
+                {
+                    // Every graph of the blank is found by its heading; the report has only an extra grid column
+                    // without a heading (a wider section band). Accepted only if that column carries no values.
+                    columnsCovered = true;
+                }
+                else
+                {
+                    zone.Issues.Add(Severity.Warning, "columns-differ",
+                        canon.TableKey + ": набор колонок отличается от утверждённого шаблона " +
+                        "(совпало " + CountHits(cols, canon) + " из " + canon.Columns.Count + "). " +
+                        "Совпавшие колонки читаются, остальные изолируются.", zone.FileName);
+                }
             }
 
             grid.PropagateVerticalMerges();
+
+            if (columnsCovered && !exact)
+            {
+                CheckUnnamedColumns(grid, cols, hr, canon.TableKey, zone);
+            }
 
             // canonical column key -> report grid column (unambiguous only)
             Dictionary<string, int> columnMap = new Dictionary<string, int>();
@@ -479,6 +502,7 @@ namespace Topr.Core
             }
 
             List<RowShape> shapes = GridShape.Rows(grid, hr, ds, false);
+            Dictionary<string, string> totalAliases = ResolveTotalAliases(canon, shapes, columnsCovered, zone);
             Dictionary<string, RowShape> byKey = new Dictionary<string, RowShape>();
             for (int i = 0; i < shapes.Count; i++)
             {
@@ -492,6 +516,12 @@ namespace Topr.Core
                 RowShape shape = shapes[i];
                 RowModel canonRow = canon.FindRow(shape.Key);
 
+                string aliasTarget;
+                if (canonRow == null && totalAliases.TryGetValue(shape.Key, out aliasTarget))
+                {
+                    canonRow = canon.FindRow(aliasTarget);
+                }
+
                 if (canonRow == null && rowBindings != null)
                 {
                     string target;
@@ -503,10 +533,20 @@ namespace Topr.Core
 
                 if (canonRow == null)
                 {
-                    if (shape.HasLabel && !zone.UnmatchedRows.ContainsKey(shape.Key))
+                    if (!zone.UnmatchedRows.ContainsKey(shape.Key) && (shape.HasLabel || HasAnyText(shape)))
                     {
-                        zone.UnmatchedRows[shape.Key] = shape.DisplayPath;
-                        AddTrailingNumberDiagnostic(canon, shape, zone);
+                        if (shape.HasLabel)
+                        {
+                            zone.UnmatchedRows[shape.Key] = shape.DisplayPath;
+                            AddTrailingNumberDiagnostic(canon, shape, zone);
+                        }
+                        else
+                        {
+                            zone.UnmatchedRows[shape.Key] = "<строка без подписи>";
+                            zone.Issues.Add(Severity.Error, "unlabeled-row",
+                                canon.TableKey + ": строка с числами без подписи не сопоставлена с бланком " +
+                                "и не может быть прочитана однозначно", zone.FileName);
+                        }
                     }
                     continue;
                 }
@@ -545,7 +585,11 @@ namespace Topr.Core
             structHash.Append(canon.TableKey).Append(':');
             for (int c = 0; c < cols.Count; c++) structHash.Append(cols[c].Key).Append('|');
             structHash.Append('#');
-            for (int i = 0; i < shapes.Count; i++) structHash.Append(shapes[i].Key).Append('|');
+            for (int i = 0; i < shapes.Count; i++)
+            {
+                string identity;
+                structHash.Append(totalAliases.TryGetValue(shapes[i].Key, out identity) ? identity : shapes[i].Key).Append('|');
+            }
             structHash.Append(';');
         }
 
@@ -591,6 +635,222 @@ namespace Topr.Core
                 number + "». Строка не сопоставлена. Число автоматически не отбрасывается: если это значение " +
                 "показателя, оно должно стоять в ячейке значения; если опечатка в подписи, исправьте подпись.",
                 zone.FileName);
+        }
+
+        /// <summary>True when the report's columns are exactly the blank's graphs plus grid columns with no heading.</summary>
+        private static bool IsUnnamedGridOnly(List<ColumnModel> cols, TableModel canon)
+        {
+            int named = 0;
+            int unnamed = 0;
+            HashSet<string> seen = new HashSet<string>();
+            for (int c = 0; c < cols.Count; c++)
+            {
+                string key = cols[c].Key;
+                if (key.Length == 0)
+                {
+                    unnamed++;
+                    continue;
+                }
+                if (canon.FindColumn(key) == null) return false;   // an extra named graph: not acceptable
+                if (!seen.Add(key)) return false;                   // a graph heading twice: ambiguous
+                named++;
+            }
+            return unnamed > 0 && named == canon.Columns.Count;
+        }
+
+        /// <summary>
+        /// An extra grid column without a heading may carry no value of its own. A value there would be
+        /// ignored silently, so it blocks the zone. A cell that also covers a named graph is that graph's value.
+        /// </summary>
+        private static void CheckUnnamedColumns(GridTable grid, List<ColumnModel> cols, int headerRows, string tableKey, ZoneReading zone)
+        {
+            int unnamed = 0;
+            int problems = 0;
+            for (int c = 0; c < cols.Count; c++)
+            {
+                if (cols[c].Key.Length > 0) continue;
+                unnamed++;
+                int column = cols[c].GridStart;
+
+                for (int r = headerRows; r < grid.Rows.Count; r++)
+                {
+                    GridRow row = grid.Rows[r];
+                    if (row.IsBandRow) continue;
+                    GridCell cell = row.CellAt(column);
+                    if (cell == null || TextNorm.Clean(cell.Text).Length == 0) continue;
+                    if (CoversNamedColumn(cell, cols)) continue;
+                    problems++;
+                }
+            }
+
+            if (problems > 0)
+            {
+                zone.Issues.Add(Severity.Error, "unnamed-column-value",
+                    tableKey + ": значения в колонке сетки без заголовка (ячеек: " + problems.ToString(CultureInfo.InvariantCulture) +
+                    "); их графа неизвестна — перестановка не выполняется", zone.FileName);
+            }
+            else if (unnamed > 0)
+            {
+                zone.Issues.Add(Severity.Info, "grid-column-unnamed",
+                    tableKey + ": в сетке отчёта лишняя колонка без заголовка (" + unnamed.ToString(CultureInfo.InvariantCulture) +
+                    "); значений в ней нет, все графы бланка найдены по заголовкам", zone.FileName);
+            }
+        }
+
+        private static bool CoversNamedColumn(GridCell cell, List<ColumnModel> cols)
+        {
+            for (int c = 0; c < cols.Count; c++)
+            {
+                if (cols[c].Key.Length == 0) continue;
+                if (cols[c].GridStart >= cell.ColumnStart && cols[c].GridStart <= cell.ColumnEnd) return true;
+            }
+            return false;
+        }
+
+        private static bool HasAnyText(RowShape shape)
+        {
+            for (int i = 0; i < shape.DataCells.Count; i++)
+            {
+                if (TextNorm.Clean(shape.DataCells[i].Text).Length > 0) return true;
+            }
+            return false;
+        }
+
+        /// <summary>The section 3.2 themes list, recognised by its first heading («Название темы»).</summary>
+        private static bool IsThemesTableHeader(GridTable grid)
+        {
+            for (int r = 0; r < Math.Min(2, grid.Rows.Count); r++)
+            {
+                GridRow row = grid.Rows[r];
+                if (row.Cells.Count == 0) continue;
+                if (TextNorm.Key(row.Cells[0].Text).StartsWith("НАЗВАНИЕТЕМ", StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Total rows that the report writes differently from the blank, resolved only when the proof is complete:
+        ///  • the label is the known total plus exactly one trailing «0» («Всего (…)0»): the 0 is NOT moved into
+        ///    the numbers; or
+        ///  • the total has no label and is the first row of its block (the only unlabelled row there).
+        /// In both cases the block, every graph and the full set of child rows must agree with the blank,
+        /// and the total row must carry at least one number of its own. The total is never computed from its children.
+        /// Returns report key → canonical key for the total and for every child row.
+        /// </summary>
+        private static Dictionary<string, string> ResolveTotalAliases(TableModel canon, List<RowShape> shapes, bool columnsCovered, ZoneReading zone)
+        {
+            Dictionary<string, string> aliases = new Dictionary<string, string>();
+            if (!columnsCovered) return aliases;
+
+            HashSet<string> reportKeys = new HashSet<string>();
+            for (int i = 0; i < shapes.Count; i++) reportKeys.Add(shapes[i].Key);
+
+            for (int a = 0; a < canon.Rows.Count; a++)
+            {
+                RowModel anchor = canon.Rows[a];
+                int bar = anchor.Key.IndexOf('|');
+                if (bar <= 0 || anchor.Key.IndexOf('|', bar + 1) >= 0) continue;   // a row directly under a block only
+                if (!anchor.Key.Substring(bar + 1).StartsWith("ВСЕГО", StringComparison.Ordinal)) continue;
+                if (reportKeys.Contains(anchor.Key)) continue;                       // the total is present as it is
+
+                string block = anchor.Key.Substring(0, bar);
+                string canonPrefix = anchor.Key + "|";
+                HashSet<string> canonRest = new HashSet<string>();
+                for (int r = 0; r < canon.Rows.Count; r++)
+                {
+                    if (canon.Rows[r].Key.StartsWith(canonPrefix, StringComparison.Ordinal))
+                    {
+                        canonRest.Add(canon.Rows[r].Key.Substring(canonPrefix.Length));
+                    }
+                }
+                if (canonRest.Count == 0) continue;
+
+                RowShape total = null;
+                string mode;
+                int zeroCount = 0;
+                for (int i = 0; i < shapes.Count; i++)
+                {
+                    if (shapes[i].Key == anchor.Key + "0")
+                    {
+                        total = shapes[i];
+                        zeroCount++;
+                    }
+                }
+
+                if (zeroCount > 1) continue;
+                if (zeroCount == 1)
+                {
+                    mode = "zero";
+                }
+                else
+                {
+                    mode = "unlabeled";
+                    RowShape firstInBlock = null;
+                    int unlabelledInBlock = 0;
+                    for (int i = 0; i < shapes.Count; i++)
+                    {
+                        string key = shapes[i].Key;
+                        if (!key.StartsWith(block + "|", StringComparison.Ordinal)) continue;
+                        if (firstInBlock == null) firstInBlock = shapes[i];
+                        if (key.StartsWith(block + "|<БЕЗ ПОДПИСИ>", StringComparison.Ordinal))
+                        {
+                            unlabelledInBlock++;
+                            if (total == null) total = shapes[i];
+                        }
+                    }
+                    if (unlabelledInBlock != 1 || firstInBlock != total) continue;
+                }
+
+                // Graphs: the total row has exactly the blank's cells and at least one number of its own.
+                if (total.DataCells.Count != anchor.Cells.Count) continue;
+                bool anyNumber = false;
+                for (int c = 0; c < total.DataCells.Count; c++)
+                {
+                    long ignored;
+                    bool pair;
+                    if (TextNorm.TryParseReportValue(total.DataCells[c].Text, out ignored, out pair)) anyNumber = true;
+                }
+                if (!anyNumber) continue;
+
+                // Children: the same set of rows as under the total in the blank, nothing extra.
+                string childBase = mode == "zero" ? total.Key + "|" : block + "|";
+                HashSet<string> seen = new HashSet<string>();
+                List<KeyValuePair<string, string>> children = new List<KeyValuePair<string, string>>();
+                bool complete = true;
+                for (int i = 0; i < shapes.Count && complete; i++)
+                {
+                    string key = shapes[i].Key;
+                    if (object.ReferenceEquals(shapes[i], total)) continue;
+                    if (!key.StartsWith(childBase, StringComparison.Ordinal)) continue;
+                    if (key.IndexOf("<БЕЗ ПОДПИСИ>", StringComparison.Ordinal) >= 0) { complete = false; break; }
+
+                    string rest = key.Substring(childBase.Length);
+                    if (!canonRest.Contains(rest) || !seen.Add(rest)) { complete = false; break; }
+                    if (canon.FindRow(key) != null) { complete = false; break; }   // would collide with a direct match
+                    children.Add(new KeyValuePair<string, string>(key, anchor.Key + "|" + rest));
+                }
+                if (!complete || seen.Count != canonRest.Count) continue;
+
+                aliases[total.Key] = anchor.Key;
+                for (int i = 0; i < children.Count; i++) aliases[children[i].Key] = children[i].Value;
+
+                if (mode == "zero")
+                {
+                    zone.Issues.Add(Severity.Info, "label-zero-normalized",
+                        canon.TableKey + ": строка «" + total.DisplayPath + "» — в подписи после точного названия «" +
+                        anchor.DisplayPath + "» стоит цифра 0. Она НЕ переносится в показатели. Строка сопоставлена по блоку, " +
+                        "графам и всем " + canonRest.Count.ToString(CultureInfo.InvariantCulture) +
+                        " дочерним строкам; итог не вычисляется.", zone.FileName);
+                }
+                else
+                {
+                    zone.Issues.Add(Severity.Info, "total-unlabeled-mapped",
+                        canon.TableKey + ": строка итога без подписи в блоке «" + anchor.Block + "» сопоставлена с «" +
+                        anchor.DisplayPath + "» по блоку, графам и полному набору " + canonRest.Count.ToString(CultureInfo.InvariantCulture) +
+                        " дочерних строк. Числа читаются из ячеек отчёта; итог не вычисляется из дочерних строк.", zone.FileName);
+                }
+            }
+            return aliases;
         }
 
         private static void ReadRowCells(TableModel canon, RowModel canonRow, RowShape shape,
