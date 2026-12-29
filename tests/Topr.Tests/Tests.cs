@@ -692,6 +692,7 @@ namespace Topr.Tests
             Check.Equal("E:\\current", legacy.Get("I полугодие 2026"), "период с годом в тексте находит ту же папку");
         }
 
+        private static void TestPairFormat()
         {
             long v;
             bool pair;
