@@ -81,6 +81,7 @@ namespace Topr.Tests
             Run("15. Раздел 3.2 не сводится", TestThemesNotSummed);
             Run("16. Неопознанная строка: изоляция и разрешение привязкой", TestRowBindingResolution);
             Run("17. CSV-протокол и защита от формул", TestCsvProtocol);
+            Run("18. Простой сценарий: аргументы, блокировки, свод в новый файл", TestQuickRun);
 
             Console.WriteLine();
             Console.WriteLine("Пройдено проверок: " + Check.Passed + ", ошибок: " + Check.Failures.Count);
@@ -472,6 +473,136 @@ namespace Topr.Tests
         }
 
         // ---------------------------------------------------------------- 8
+        private static string ProblemsText(QuickRunResult result)
+        {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < result.Problems.Count; i++)
+            {
+                sb.Append(result.Problems[i].FileName).Append(" | ").Append(result.Problems[i].Problem)
+                  .Append(" | ").Append(result.Problems[i].Action).Append('\n');
+            }
+            return sb.ToString();
+        }
+
+        private static void TestQuickRun()
+        {
+            // Command line: pre-fill only, quotes and both spellings.
+            QuickArgs qa = QuickArgs.Parse(new string[] { "--input", "a b", "--output=c", "--period", "4 квартал 2026", "--template", "\"t.docx\"", "--x" });
+            Check.Equal("a b", qa.Input, "--input");
+            Check.Equal("c", qa.Output, "--output=");
+            Check.Equal("4 квартал 2026", qa.Period, "--period");
+            Check.Equal("t.docx", qa.Template, "--template в кавычках");
+            Check.Equal(1, qa.Unknown.Count, "неизвестный ключ отмечен");
+
+            // Default period: current quarter, and the previous one for the preset.
+            DateTime today = new DateTime(2026, 12, 29);
+            Check.Equal("4 квартал 2026", QuickRun.QuarterLabel(today), "текущий квартал");
+            Check.Equal("3 квартал 2026", QuickRun.PreviousQuarterLabel(today), "предыдущий квартал");
+            Check.Equal("2 квартал 2026", QuickRun.PreviousQuarterLabel(new DateTime(2026, 8, 1)), "предыдущий квартал из 3 квартала");
+
+            // Zone numbers from file names, normalised.
+            Check.Equal(1, QuickRun.ZoneNumberFromFileName("Зона 1.docx"), "Зона 1");
+            Check.Equal(1, QuickRun.ZoneNumberFromFileName("зона_01 копия.docx"), "зона_01 = зона 1 после нормализации");
+            Check.Equal(-1, QuickRun.ZoneNumberFromFileName("отчёт март.docx"), "без номера зоны");
+
+            // A period name must be a safe folder name.
+            Check.Equal("4 квартал 2026", QuickRun.SafeFileName("4 квартал 2026"), "период без изменений");
+            Check.Equal("a b", QuickRun.SafeFileName("a:b"), "запрещённый символ заменён");
+
+            string templateDir = Folder("quick-tpl");
+            string template = MakeTemplate(templateDir);
+
+            // 1. Two clean reports: summary written to a new file, nothing overwritten on the second run.
+            string okIn = Folder("quick-in-ok");
+            MakeReport(okIn, "Зона 1.docx", SyntheticForm.Constant("2"));
+            MakeReport(okIn, "Зона 2.docx", SyntheticForm.Constant("5"));
+            string okOut = Path.Combine(_root, "quick-out-ok");   // not created yet: must be created
+
+            QuickRunRequest req = new QuickRunRequest();
+            req.TemplatePath = template;
+            req.InputFolder = okIn;
+            req.OutputFolder = okOut;
+            req.PeriodLabel = "4 квартал 2026";
+
+            QuickRunResult first = QuickRun.Run(req);
+            Check.True(first.Built, "свод собран: " + ProblemsText(first));
+            Check.Equal(0, first.Problems.Count, "блокировок нет");
+            Check.True(File.Exists(first.OutputPath), "файл свода создан");
+            Check.Equal(2, first.Sources.Count, "в своде два отчёта");
+            Check.True(first.StatusLine.StartsWith("Готово: 2 отчёта", StringComparison.Ordinal), "строка статуса: " + first.StatusLine);
+
+            string firstHash = Hashing.Sha256File(first.OutputPath);
+            QuickRunResult second = QuickRun.Run(req);
+            Check.True(second.Built, "второй запуск тоже собран");
+            Check.True(second.OutputPath != first.OutputPath, "второй свод получил новое имя");
+            Check.Equal(firstHash, Hashing.Sha256File(first.OutputPath), "первый свод не перезаписан");
+
+            // 2. Template placed among the reports: blocked, source untouched.
+            string tplIn = Folder("quick-in-tpl");
+            File.Copy(template, Path.Combine(tplIn, "Зона 1.docx"));
+            QuickRunRequest tplReq = new QuickRunRequest();
+            tplReq.TemplatePath = template; tplReq.InputFolder = tplIn; tplReq.OutputFolder = okOut; tplReq.PeriodLabel = "p";
+            QuickRunResult tplRes = QuickRun.Run(tplReq);
+            Check.False(tplRes.Built, "бланк среди отчётов блокирует свод");
+            Check.Contains(ProblemsText(tplRes), "пустой бланк", "сообщение о бланке");
+
+            // 3. Same content under two names: blocked, no silent choice.
+            string dupIn = Folder("quick-in-dup");
+            string dupSrc = MakeReport(dupIn, "Зона 1.docx", SyntheticForm.Constant("3"));
+            File.Copy(dupSrc, Path.Combine(dupIn, "Зона 2 копия.docx"));
+            QuickRunRequest dupReq = new QuickRunRequest();
+            dupReq.TemplatePath = template; dupReq.InputFolder = dupIn; dupReq.OutputFolder = okOut; dupReq.PeriodLabel = "p";
+            QuickRunResult dupRes = QuickRun.Run(dupReq);
+            Check.False(dupRes.Built, "одинаковое содержимое блокирует свод");
+            Check.Contains(ProblemsText(dupRes), "одинаковое содержимое", "сообщение о дубле");
+
+            // 4. One explicit zone, two different files: blocked.
+            string zoneIn = Folder("quick-in-zone");
+            MakeReport(zoneIn, "Зона 1.docx", SyntheticForm.Constant("2"));
+            MakeReport(zoneIn, "зона_01 вариант.docx", SyntheticForm.Constant("7"));
+            QuickRunRequest zoneReq = new QuickRunRequest();
+            zoneReq.TemplatePath = template; zoneReq.InputFolder = zoneIn; zoneReq.OutputFolder = okOut; zoneReq.PeriodLabel = "p";
+            QuickRunResult zoneRes = QuickRun.Run(zoneReq);
+            Check.False(zoneRes.Built, "одна явная зона дважды блокирует свод");
+            Check.Contains(ProblemsText(zoneRes), "зона 1", "сообщение о зоне");
+
+            // 5. Legacy .doc among good reports: blocked with the file name and action.
+            string docIn = Folder("quick-in-doc");
+            MakeReport(docIn, "Зона 1.docx", SyntheticForm.Constant("2"));
+            byte[] cfb = new byte[512];
+            cfb[0] = 0xD0; cfb[1] = 0xCF; cfb[2] = 0x11; cfb[3] = 0xE0;
+            cfb[4] = 0xA1; cfb[5] = 0xB1; cfb[6] = 0x1A; cfb[7] = 0xE1;
+            File.WriteAllBytes(Path.Combine(docIn, "Зона 2.doc"), cfb);
+            QuickRunRequest docReq = new QuickRunRequest();
+            docReq.TemplatePath = template; docReq.InputFolder = docIn; docReq.OutputFolder = okOut; docReq.PeriodLabel = "p";
+            QuickRunResult docRes = QuickRun.Run(docReq);
+            Check.False(docRes.Built, ".doc блокирует свод");
+            Check.Contains(ProblemsText(docRes), "Зона 2.doc", "имя файла .doc в списке");
+            Check.Contains(ProblemsText(docRes), ".docx", "действие для .doc");
+
+            // 6. Non-numeric cell: blocked, the value is shown.
+            string cellIn = Folder("quick-in-cell");
+            MakeReport(cellIn, "Зона 1.docx", SyntheticForm.Constant("abc"));
+            QuickRunRequest cellReq = new QuickRunRequest();
+            cellReq.TemplatePath = template; cellReq.InputFolder = cellIn; cellReq.OutputFolder = okOut; cellReq.PeriodLabel = "p";
+            QuickRunResult cellRes = QuickRun.Run(cellReq);
+            Check.False(cellRes.Built, "нечисловая ячейка блокирует свод");
+            Check.Contains(ProblemsText(cellRes), "abc", "значение ячейки в списке");
+
+            // 7. Missing blank and empty folder: explicit messages, no summary.
+            QuickRunRequest noTpl = new QuickRunRequest();
+            noTpl.TemplatePath = Path.Combine(templateDir, "нет-такого.docx"); noTpl.InputFolder = okIn; noTpl.OutputFolder = okOut; noTpl.PeriodLabel = "p";
+            QuickRunResult noTplRes = QuickRun.Run(noTpl);
+            Check.False(noTplRes.Built, "без бланка свода нет");
+            Check.Contains(ProblemsText(noTplRes), "бланк не найден", "сообщение об отсутствии бланка");
+
+            QuickRunRequest empty = new QuickRunRequest();
+            empty.TemplatePath = template; empty.InputFolder = Folder("quick-in-empty"); empty.OutputFolder = okOut; empty.PeriodLabel = "p";
+            QuickRunResult emptyRes = QuickRun.Run(empty);
+            Check.False(emptyRes.Built, "пустая папка не даёт свода");
+            Check.Contains(ProblemsText(emptyRes), "нет отчётов", "сообщение о пустой папке");
+        }
+
         private static void TestRoundTrip()
         {
             string folder = Folder("roundtrip");

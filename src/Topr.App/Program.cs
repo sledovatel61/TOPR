@@ -1,14 +1,30 @@
 using System;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
+using Topr.Core;
 
 namespace Topr.App
 {
     internal static class Program
     {
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
         [STAThread]
-        private static void Main()
+        private static void Main(string[] args)
         {
+            // Without this the window is bitmap-scaled on monitors above 100%, and the fixed 800x600 layout
+            // would not match what the user sees. Must be called before any window is created.
+            try
+            {
+                SetProcessDPIAware();
+            }
+            catch (Exception)
+            {
+                // Older systems or restricted sandboxes: the program still runs, only the scaling is softer.
+            }
+
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
@@ -22,7 +38,8 @@ namespace Topr.App
                 ShowFatal(e.ExceptionObject as Exception);
             };
 
-            Application.Run(new MainForm());
+            // The everyday screen. The detailed one (MainForm) opens from its «Разобрать проблему» link.
+            Application.Run(new SimpleForm(QuickArgs.Parse(args)));
         }
 
         private static void ShowFatal(Exception ex)

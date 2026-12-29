@@ -1,0 +1,556 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Topr.Core
+{
+    /// <summary>What the simple screen gives to the scenario: blank, folder of reports, folder of results, period.</summary>
+    public sealed class QuickRunRequest
+    {
+        public string TemplatePath = string.Empty;
+        public string InputFolder = string.Empty;
+        public string OutputFolder = string.Empty;
+        public string PeriodLabel = string.Empty;
+    }
+
+    /// <summary>One thing that blocks the summary: which file, what is wrong, what to do about it.</summary>
+    public sealed class QuickProblem
+    {
+        /// <summary>File name, or empty when the problem concerns the folder or the blank.</summary>
+        public string FileName = string.Empty;
+        public string Problem = string.Empty;
+        public string Action = string.Empty;
+    }
+
+    /// <summary>One report that went into the summary, with the label it is shown under.</summary>
+    public sealed class QuickSource
+    {
+        public string FileName = string.Empty;
+        public string Label = string.Empty;
+        public bool ZoneRecognised;
+    }
+
+    public sealed class QuickRunResult
+    {
+        public bool Built;
+        public string OutputPath = string.Empty;
+        public int FilesFound;
+        public readonly List<QuickSource> Sources = new List<QuickSource>();
+        public readonly List<QuickProblem> Problems = new List<QuickProblem>();
+        public string StatusLine = string.Empty;
+    }
+
+    /// <summary>
+    /// The simple scenario in one function: scan the folder again, include every report that is
+    /// unambiguous and readable, and either write the summary to a NEW file or return the full list of
+    /// blocking problems. Nothing is included silently: one problem blocks the whole summary.
+    /// </summary>
+    public static class QuickRun
+    {
+        /// <summary>Cell problems listed per file; the rest are counted, not listed.</summary>
+        public const int MaxCellProblemsPerFile = 10;
+
+        private static readonly Regex ZoneRegex = new Regex(@"(?<![\p{L}\d])(ЗОНА|ZONE)\s*(\d{1,3})(?!\d)", RegexOptions.CultureInvariant);
+
+        public static QuickRunResult Run(QuickRunRequest request)
+        {
+            QuickRunResult result = new QuickRunResult();
+            if (request == null)
+            {
+                Block(result, string.Empty, "не заданы параметры запуска", "перезапустите программу");
+                return Finish(result);
+            }
+
+            // 1. The blank.
+            if (string.IsNullOrEmpty(request.TemplatePath) || !File.Exists(request.TemplatePath))
+            {
+                Block(result, string.Empty, "бланк не найден: " + (request.TemplatePath ?? string.Empty),
+                      "положите TOPR-template-zero.docx рядом с программой или выберите файл бланка");
+                return Finish(result);
+            }
+
+            TemplateModel template = TemplateExtractor.Extract(request.TemplatePath);
+            if (template == null || !template.IsValid)
+            {
+                int errors = 0;
+                if (template != null)
+                {
+                    for (int i = 0; i < template.Issues.Count; i++)
+                    {
+                        if (template.Issues[i].Severity != Severity.Error) continue;
+                        errors++;
+                        Block(result, Path.GetFileName(request.TemplatePath), template.Issues[i].Message,
+                              "используйте актуальный бланк TOPR-template-zero.docx");
+                    }
+                }
+                if (errors == 0)
+                {
+                    Block(result, Path.GetFileName(request.TemplatePath), "бланк не читается как шаблон ТОПР",
+                          "используйте актуальный бланк TOPR-template-zero.docx");
+                }
+                return Finish(result);
+            }
+
+            // 2. The folder of reports.
+            if (string.IsNullOrEmpty(request.InputFolder) || !Directory.Exists(request.InputFolder))
+            {
+                Block(result, string.Empty, "папка отчётов не найдена: " + (request.InputFolder ?? string.Empty),
+                      "откройте папку отчётов кнопкой или выберите другую папку");
+                return Finish(result);
+            }
+
+            // 3. Scan again: a summary never uses a stale list.
+            ReportSet set = new ReportSet();
+            set.Scan(request.InputFolder, template, null);
+            for (int i = 0; i < set.ScanIssues.Count; i++)
+            {
+                Issue issue = set.ScanIssues[i];
+                if (issue.Code == "no-files")
+                {
+                    Block(result, string.Empty, "в папке нет отчётов (.docx)",
+                          "положите отчёты в папку и нажмите «Свести отчёт» снова");
+                }
+                else if (issue.Severity == Severity.Error || issue.Severity == Severity.Warning)
+                {
+                    Block(result, string.Empty, issue.Message, "проверьте папку отчётов и повторите");
+                }
+            }
+            result.FilesFound = set.Slots.Count;
+            if (set.Slots.Count == 0) return Finish(result);
+
+            // 4. Each report on its own: readable, complete, every value a whole number.
+            for (int i = 0; i < set.Slots.Count; i++)
+            {
+                ZoneSlot slot = set.Slots[i];
+                if (!string.IsNullOrEmpty(template.Sha256) && string.Equals(slot.Sha256, template.Sha256, StringComparison.Ordinal))
+                {
+                    Block(result, slot.FileName, "это пустой бланк, а не отчёт",
+                          "уберите файл из папки отчётов");
+                    continue;
+                }
+                CheckReport(slot, result);
+            }
+
+            // 5. Same content twice, or two different files for one explicit zone: never choose silently.
+            Dictionary<string, List<ZoneSlot>> byHash = new Dictionary<string, List<ZoneSlot>>();
+            Dictionary<string, List<ZoneSlot>> byZone = new Dictionary<string, List<ZoneSlot>>();
+            for (int i = 0; i < set.Slots.Count; i++)
+            {
+                ZoneSlot slot = set.Slots[i];
+                if (!string.IsNullOrEmpty(slot.Sha256)) AddTo(byHash, slot.Sha256, slot);
+                int zone = ZoneNumberFromFileName(slot.FileName);
+                if (zone >= 0) AddTo(byZone, zone.ToString(CultureInfo.InvariantCulture), slot);
+            }
+
+            foreach (KeyValuePair<string, List<ZoneSlot>> kv in byHash)
+            {
+                if (kv.Value.Count < 2) continue;
+                Block(result, JoinNames(kv.Value), "одинаковое содержимое у нескольких файлов",
+                      "оставьте один файл, остальные уберите из папки отчётов");
+            }
+
+            foreach (KeyValuePair<string, List<ZoneSlot>> kv in byZone)
+            {
+                if (kv.Value.Count < 2) continue;
+                if (AllSameHash(kv.Value)) continue;   // already reported as identical content
+                Block(result, JoinNames(kv.Value), "зона " + kv.Key + ": несколько файлов с разным содержимым",
+                      "оставьте один файл для этой зоны, остальные уберите из папки отчётов");
+            }
+
+            if (result.Problems.Count > 0) return Finish(result);
+
+            // 6. The summary of the accepted reports.
+            List<AcceptedZone> zones = new List<AcceptedZone>();
+            List<string> protectedPaths = new List<string>();
+            protectedPaths.Add(request.TemplatePath);
+            for (int i = 0; i < set.Slots.Count; i++)
+            {
+                ZoneSlot slot = set.Slots[i];
+                int zone = ZoneNumberFromFileName(slot.FileName);
+                QuickSource source = new QuickSource();
+                source.FileName = slot.FileName;
+                source.ZoneRecognised = zone >= 0;
+                source.Label = zone >= 0 ? ZoneLabel(zone) : FileLabel(slot.FileName);
+                result.Sources.Add(source);
+
+                AcceptedZone accepted = new AcceptedZone();
+                accepted.Zone = source.Label;
+                accepted.FilePath = slot.FilePath;
+                accepted.Reading = slot.Reading;
+                zones.Add(accepted);
+                protectedPaths.Add(slot.FilePath);
+            }
+            result.Sources.Sort(delegate (QuickSource a, QuickSource b) { return string.Compare(a.Label, b.Label, StringComparison.CurrentCulture); });
+
+            PilotSummary summary = SummaryEngine.Build(template, zones, request.PeriodLabel);
+            for (int i = 0; i < summary.Issues.Count; i++)
+            {
+                Issue issue = summary.Issues[i];
+                if (issue.Severity == Severity.Error || IsBlockingWarning(issue.Code))
+                {
+                    Block(result, string.Empty, issue.Message, "исправьте источники по списку; исходные файлы не изменены");
+                }
+            }
+            if (result.Problems.Count > 0) return Finish(result);
+
+            // 7. Write to a NEW file in the results folder. Never overwrite.
+            try
+            {
+                Directory.CreateDirectory(request.OutputFolder);
+            }
+            catch (Exception ex)
+            {
+                Block(result, string.Empty, "не удалось создать папку результатов: " + ex.Message,
+                      "выберите другую папку результатов");
+                return Finish(result);
+            }
+
+            string stamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture);
+            string outPath = UniqueOutputPath(request.OutputFolder, "ТОПР_свод_" + SafeFileName(request.PeriodLabel) + "_" + stamp);
+            ExportResult export = DocxExporter.ExportSummary(request.TemplatePath, summary, outPath, protectedPaths);
+            if (!export.Ok)
+            {
+                Block(result, string.Empty, "не удалось записать свод: " + export.Error,
+                      "выберите другую папку результатов и повторите");
+                return Finish(result);
+            }
+
+            result.Built = true;
+            result.OutputPath = outPath;
+            result.StatusLine = "Готово: " + zones.Count + " " + ReportWord(zones.Count) + ". Свод сохранён в папку результатов.";
+            return result;
+        }
+
+        // ------------------------------------------------------------------ naming and periods
+
+        /// <summary>Zone number recognised in the file name («Зона 1», «зона_01», «ZONE-2 v3»), or -1.</summary>
+        public static int ZoneNumberFromFileName(string fileName)
+        {
+            string name = Path.GetFileNameWithoutExtension(fileName ?? string.Empty);
+            name = name.ToUpperInvariant().Replace('Ё', 'Е');
+            name = Regex.Replace(name, @"[_\-\.,]+", " ");
+            name = Regex.Replace(name, @"\s+", " ").Trim();
+
+            Match match = ZoneRegex.Match(name);
+            if (!match.Success) return -1;
+
+            int number;
+            if (!int.TryParse(match.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture, out number)) return -1;
+            return number;
+        }
+
+        public static string ZoneLabel(int zone)
+        {
+            return "зона " + zone.ToString(CultureInfo.InvariantCulture);
+        }
+
+        public static string FileLabel(string fileName)
+        {
+            return Path.GetFileNameWithoutExtension(fileName ?? string.Empty);
+        }
+
+        /// <summary>Quarter label such as «4 квартал 2026».</summary>
+        public static string QuarterLabel(DateTime date)
+        {
+            int quarter = (date.Month - 1) / 3 + 1;
+            return quarter.ToString(CultureInfo.InvariantCulture) + " квартал " + date.Year.ToString(CultureInfo.InvariantCulture);
+        }
+
+        public static string PreviousQuarterLabel(DateTime date)
+        {
+            DateTime firstOfQuarter = new DateTime(date.Year, ((date.Month - 1) / 3) * 3 + 1, 1);
+            return QuarterLabel(firstOfQuarter.AddMonths(-1));
+        }
+
+        /// <summary>Default folder for reports of one period: %LOCALAPPDATA%\TOPR\Отчёты\&lt;период&gt;.</summary>
+        public static string DefaultInputFolder(string periodLabel)
+        {
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                                "TOPR", "Отчёты", SafeFileName(periodLabel));
+        }
+
+        /// <summary>Default folder for results of one period: Документы\TOPR\Результаты\&lt;период&gt;.</summary>
+        public static string DefaultOutputFolder(string periodLabel)
+        {
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                                "TOPR", "Результаты", SafeFileName(periodLabel));
+        }
+
+        /// <summary>The blank shipped next to the program executable.</summary>
+        public static string TemplateNextToProgram()
+        {
+            return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "TOPR-template-zero.docx");
+        }
+
+        /// <summary>A file name without characters Windows forbids, and without doubled spaces.</summary>
+        public static string SafeFileName(string text)
+        {
+            StringBuilder sb = new StringBuilder();
+            string value = text ?? string.Empty;
+            char[] invalid = Path.GetInvalidFileNameChars();
+            for (int i = 0; i < value.Length; i++)
+            {
+                char c = value[i];
+                if (Array.IndexOf(invalid, c) >= 0) sb.Append(' ');
+                else sb.Append(c);
+            }
+            string cleaned = Regex.Replace(sb.ToString(), @"\s+", " ").Trim();
+            return cleaned.Length == 0 ? "период" : cleaned;
+        }
+
+        /// <summary>A path that does not exist yet: name.docx, then name (2).docx, and so on.</summary>
+        public static string UniqueOutputPath(string folder, string baseName)
+        {
+            string candidate = Path.Combine(folder, baseName + ".docx");
+            int n = 2;
+            while (File.Exists(candidate))
+            {
+                candidate = Path.Combine(folder, baseName + " (" + n.ToString(CultureInfo.InvariantCulture) + ").docx");
+                n++;
+            }
+            return candidate;
+        }
+
+        public static string ReportWord(int count)
+        {
+            int last = count % 10;
+            int lastTwo = count % 100;
+            if (last == 1 && lastTwo != 11) return "отчёт";
+            if (last >= 2 && last <= 4 && (lastTwo < 12 || lastTwo > 14)) return "отчёта";
+            return "отчётов";
+        }
+
+        // ------------------------------------------------------------------ one report
+
+        private static void CheckReport(ZoneSlot slot, QuickRunResult result)
+        {
+            ZoneReading reading = slot.Reading;
+            if (reading == null || !reading.Readable)
+            {
+                // The reader's own first error says more than the generic text; keep the generic one as a fallback.
+                string detail = null;
+                if (reading != null)
+                {
+                    for (int i = 0; i < reading.Issues.Count && detail == null; i++)
+                    {
+                        if (reading.Issues[i].Severity == Severity.Error) detail = reading.Issues[i].Message;
+                    }
+                }
+                Block(result, slot.FileName, detail ?? UnreadableProblem(reading), UnreadableAction(reading));
+                return;
+            }
+
+            if (!reading.StructureComplete)
+            {
+                Block(result, slot.FileName, "структура отличается от бланка: " + StructureDetails(reading),
+                      "сохраните отчёт по актуальному бланку TOPR-template-zero.docx, не меняя строки и колонки");
+                return;
+            }
+
+            int shown = 0;
+            int hidden = 0;
+            for (int i = 0; i < reading.Cells.Count; i++)
+            {
+                CellReading cell = reading.Cells[i];
+                // Only a whole number, an explicit zero, or a position the form itself merges (n/a) is acceptable.
+                // Everything else blocks the summary: no silent partial totals.
+                if (cell.State == ValueState.Number || cell.State == ValueState.Zero || cell.State == ValueState.StructuralNa) continue;
+
+                if (shown < MaxCellProblemsPerFile)
+                {
+                    string where = "ячейка «" + cell.RowDisplay + "» / «" + cell.ColumnDisplay + "»";
+                    string what = CellReading.StateToText(cell.State);
+                    if (!string.IsNullOrEmpty(cell.Raw)) what += " («" + cell.Raw + "»)";
+                    Block(result, slot.FileName, where + ": " + what,
+                          cell.State == ValueState.Empty
+                              ? "впишите целое число (0, если значения нет)"
+                              : "исправьте на целое неотрицательное число (0 или больше)");
+                    shown++;
+                }
+                else
+                {
+                    hidden++;
+                }
+            }
+            if (hidden > 0)
+            {
+                Block(result, slot.FileName, "ещё проблемных ячеек: " + hidden.ToString(CultureInfo.InvariantCulture),
+                      "исправьте ячейки по списку выше; все значения — целые числа (0, если значения нет)");
+            }
+
+            for (int i = 0; i < reading.Issues.Count; i++)
+            {
+                Issue issue = reading.Issues[i];
+                if (issue.Severity == Severity.Error || IsBlockingWarning(issue.Code))
+                {
+                    Block(result, slot.FileName, issue.Message, "исправьте отчёт и повторите");
+                }
+            }
+        }
+
+        private static string UnreadableProblem(ZoneReading reading)
+        {
+            if (reading == null || reading.Format == null) return "файл не прочитан";
+            switch (reading.Format.Kind)
+            {
+                case FormatKind.LegacyDoc: return "старый формат .doc — программа его не читает";
+                case FormatKind.Rtf: return "файл RTF, а не .docx";
+                case FormatKind.Html:
+                case FormatKind.Mht: return "веб-страница, а не документ Word";
+                case FormatKind.Empty: return "файл пустой";
+                case FormatKind.Docx: return "документ .docx не читается: повреждён или это не отчёт";
+                default: return "файл не читается как документ Word";
+            }
+        }
+
+        private static string UnreadableAction(ZoneReading reading)
+        {
+            if (reading == null || reading.Format == null) return "проверьте файл и повторите";
+            switch (reading.Format.Kind)
+            {
+                case FormatKind.LegacyDoc:
+                case FormatKind.Rtf:
+                case FormatKind.Html:
+                case FormatKind.Mht:
+                    return "откройте файл в Word и сохраните как «Документ Word (*.docx)»";
+                case FormatKind.Empty: return "замените файл отчётом";
+                case FormatKind.Docx: return "откройте в Word и сохраните заново как .docx; если не открывается, пришлите отчёт заново";
+                default: return "проверьте, что файл открывается в Word, и сохраните его как .docx";
+            }
+        }
+
+        private static string StructureDetails(ZoneReading reading)
+        {
+            List<string> parts = new List<string>();
+            parts.Add("таблиц " + reading.TablesMatched.ToString(CultureInfo.InvariantCulture) +
+                      " из " + reading.TablesExpected.ToString(CultureInfo.InvariantCulture));
+            if (reading.UnmatchedRows.Count > 0) parts.Add("неузнанных строк: " + reading.UnmatchedRows.Count.ToString(CultureInfo.InvariantCulture));
+            if (reading.MissingColumns.Count > 0) parts.Add("нет колонок: " + reading.MissingColumns.Count.ToString(CultureInfo.InvariantCulture));
+            if (reading.ExtraColumns.Count > 0) parts.Add("лишних колонок: " + reading.ExtraColumns.Count.ToString(CultureInfo.InvariantCulture));
+            return string.Join(", ", parts.ToArray());
+        }
+
+        // ------------------------------------------------------------------ helpers
+
+        /// <summary>
+        /// Warnings that mean a figure would be missing from the total or a report differs from the blank.
+        /// «themes-missing» (section 3.2 is never summed) and «test-summary» (the mandatory test marker) do not block.
+        /// </summary>
+        public static bool IsBlockingWarning(string code)
+        {
+            return code == "foreign-table" || code == "columns-differ" || code == "isolated-values";
+        }
+
+        private static void Block(QuickRunResult result, string fileName, string problem, string action)
+        {
+            QuickProblem item = new QuickProblem();
+            item.FileName = fileName ?? string.Empty;
+            item.Problem = problem ?? string.Empty;
+            item.Action = action ?? string.Empty;
+            result.Problems.Add(item);
+        }
+
+        private static QuickRunResult Finish(QuickRunResult result)
+        {
+            result.Built = false;
+            result.OutputPath = string.Empty;
+            if (result.Problems.Count > 0)
+            {
+                result.StatusLine = "Свод не создан: проблем " + result.Problems.Count.ToString(CultureInfo.InvariantCulture) +
+                                    ". Исправьте по списку и нажмите «Свести отчёт» снова.";
+            }
+            return result;
+        }
+
+        private static void AddTo(Dictionary<string, List<ZoneSlot>> map, string key, ZoneSlot slot)
+        {
+            List<ZoneSlot> list;
+            if (!map.TryGetValue(key, out list))
+            {
+                list = new List<ZoneSlot>();
+                map[key] = list;
+            }
+            list.Add(slot);
+        }
+
+        private static bool AllSameHash(List<ZoneSlot> slots)
+        {
+            for (int i = 1; i < slots.Count; i++)
+            {
+                if (!string.Equals(slots[i].Sha256, slots[0].Sha256, StringComparison.Ordinal)) return false;
+            }
+            return true;
+        }
+
+        private static string JoinNames(List<ZoneSlot> slots)
+        {
+            List<string> names = new List<string>();
+            for (int i = 0; i < slots.Count; i++) names.Add(slots[i].FileName);
+            return string.Join(", ", names.ToArray());
+        }
+    }
+
+    /// <summary>
+    /// Command-line options of the simple screen. They only pre-fill the fields; nothing runs by itself.
+    /// Accepted forms: --input "путь", --input=путь (same for --output, --period, --template).
+    /// </summary>
+    public sealed class QuickArgs
+    {
+        public string Input = string.Empty;
+        public string Output = string.Empty;
+        public string Period = string.Empty;
+        public string Template = string.Empty;
+        public readonly List<string> Unknown = new List<string>();
+
+        public static QuickArgs Parse(string[] args)
+        {
+            QuickArgs result = new QuickArgs();
+            if (args == null) return result;
+
+            for (int i = 0; i < args.Length; i++)
+            {
+                string arg = args[i] ?? string.Empty;
+                string name = arg;
+                string value = null;
+
+                int eq = arg.IndexOf('=');
+                if (arg.StartsWith("--", StringComparison.Ordinal) && eq > 0)
+                {
+                    name = arg.Substring(0, eq);
+                    value = arg.Substring(eq + 1);
+                }
+
+                string key = name.ToLowerInvariant();
+                if (key != "--input" && key != "--output" && key != "--period" && key != "--template")
+                {
+                    result.Unknown.Add(arg);
+                    continue;
+                }
+
+                if (value == null)
+                {
+                    if (i + 1 >= args.Length)
+                    {
+                        result.Unknown.Add(arg + " (нет значения)");
+                        continue;
+                    }
+                    i++;
+                    value = args[i] ?? string.Empty;
+                }
+
+                value = value.Trim().Trim('"');
+                switch (key)
+                {
+                    case "--input": result.Input = value; break;
+                    case "--output": result.Output = value; break;
+                    case "--period": result.Period = value; break;
+                    case "--template": result.Template = value; break;
+                }
+            }
+            return result;
+        }
+    }
+}
