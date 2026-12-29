@@ -107,6 +107,7 @@ namespace Topr.Tests
             Run("40. Раздел 3.2: перестановка граф сопоставляется по заголовкам", TestThemesReordered);
             Run("41. Раздел 3.2: отсутствующая графа не угадывается; безымянная графа с «+» блокирует", TestThemesMissingColumn);
             Run("42. Раздел 3.2: экспорт шести строк тем, шесть таблиц, перенос строк", TestThemesExportRows);
+            Run("43. Раздел 3.2: объединённый «+» (по горизонтали и по вертикали) блокируется и не дублируется", TestThemesMergedMark);
 
             Console.WriteLine();
             Console.WriteLine("Пройдено проверок: " + Check.Passed + ", ошибок: " + Check.Failures.Count);
@@ -1185,6 +1186,67 @@ namespace Topr.Tests
             Check.Equal("+", themes.Rows[2].Cells[2].Text, "ТЕМА 2 отмечена в ОБЗОР");
             Check.Equal("+", themes.Rows[2].Cells[3].Text, "ТЕМА 2 отмечена в МЕТОД. РЕКОМЕНДАЦИИ");
             Check.Equal("ТЕМА 2", themes.Rows[6].Cells[0].Text, "последняя строка (третий источник) записана");
+        }
+
+        // ---------------------------------------------------------------- 43
+        private static void TestThemesMergedMark()
+        {
+            string folder = Folder("themes-merged");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+
+            // Row 1: one «+» physically spans two graphs (ИНФОРМ. ПИСЬМО and ОБЗОР): ambiguous, not counted twice.
+            // Row 2: «+» in МЕТОД only: a plain mark, carried once.
+            // Row 4 (ТЕМА В): «+» restarts a vertical merge that continues into row 5 (ТЕМА Г): copied into the row below, so blocked.
+            List<TableSpec> tables = SyntheticForm.Build();
+            TableSpec themes = new TableSpec();
+            themes.Columns = 4;
+            themes.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("НАЗВАНИЕ ТЕМЫ"), SyntheticDocx.C("ИНФОРМ. ПИСЬМО"),
+                SyntheticDocx.C("ОБЗОР"), SyntheticDocx.C("МЕТОД. РЕКОМЕНДАЦИИ")));
+            themes.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("ТЕМА А"), SyntheticDocx.C("+", 2), SyntheticDocx.C("")));
+            themes.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("ТЕМА Б"), SyntheticDocx.C(""), SyntheticDocx.C(""), SyntheticDocx.C("+")));
+            themes.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("ТЕМА В"), SyntheticDocx.C("+", 1, "restart"), SyntheticDocx.C(""), SyntheticDocx.C("")));
+            themes.Rows.Add(SyntheticDocx.R(SyntheticDocx.C("ТЕМА Г"), SyntheticDocx.C("", 1, "cont"), SyntheticDocx.C("+"), SyntheticDocx.C("")));
+            tables[tables.Count - 1] = themes;
+            string path = Path.Combine(folder, "merged.docx");
+            SyntheticDocx.Save(path, "Синтетический бланк", tables, SyntheticForm.Constant("1"));
+
+            ZoneReading reading = ReportReader.Read(path, model, null);
+            Check.True(HasError(reading, "themes-merged-mark"), "объединённый по горизонтали и по вертикали знак — ошибка");
+            Check.True(HasMessage(reading, "themes-merged-mark", "строка 2 таблицы тем"), "горизонтальный знак указывает строку 2");
+            Check.True(HasMessage(reading, "themes-merged-mark", "строка 4 таблицы тем"), "вертикальный знак указывает строку 4 (ТЕМА В)");
+            Check.True(ErrorHasSource(reading, "themes-merged-mark"), "диагностика несёт SourceRef ячейки");
+            Check.False(ThemeCarried(reading, "ТЕМА А"), "тема с объединённым «+» не переносится");
+            Check.False(ThemeCarried(reading, "ТЕМА В"), "тема с вертикальным «+» не переносится");
+            Check.False(ThemeCarried(reading, "ТЕМА Г"), "тема под вертикальным «+» не получает отметку-дубль");
+
+            // Plain row still carried, once, with its single category.
+            Check.True(ThemeCarried(reading, "ТЕМА Б"), "обычная строка с одним «+» переносится");
+            int marks = 0;
+            for (int i = 0; i < reading.Themes.Count; i++)
+            {
+                if (reading.Themes[i].Title == "ТЕМА Б") marks = reading.Themes[i].Categories.Count;
+            }
+            Check.Equal(1, marks, "у ТЕМА Б ровно одна категория");
+        }
+
+        private static bool ErrorHasSource(ZoneReading reading, string code)
+        {
+            for (int i = 0; i < reading.Issues.Count; i++)
+            {
+                Issue issue = reading.Issues[i];
+                if (issue.Code == code && issue.Severity == Severity.Error && issue.Source != null) return true;
+            }
+            return false;
+        }
+
+        private static bool ThemeCarried(ZoneReading reading, string title)
+        {
+            for (int i = 0; i < reading.Themes.Count; i++)
+            {
+                if (reading.Themes[i].Title == title) return true;
+            }
+            return false;
         }
 
         private static bool AnyError(ZoneReading reading)

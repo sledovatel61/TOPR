@@ -461,23 +461,57 @@ namespace Topr.Core
                 bool anyMark = false;
                 bool rowBad = false;
 
+                // Every category column shows its own value (for display only).
                 for (int c = 0; c < cols.Count; c++)
                 {
-                    GridCell cell = gridRow.CellAt(cols[c].GridStart);
-                    string value = cell == null ? string.Empty : TextNorm.Clean(cell.Text);
+                    GridCell shown = gridRow.CellAt(cols[c].GridStart);
                     theme.FlagKeys.Add(cols[c].Key);
-                    theme.FlagValues.Add(value);
+                    theme.FlagValues.Add(shown == null ? string.Empty : TextNorm.Clean(shown.Text));
+                }
+
+                // Marks are attributed per PHYSICAL cell, never per grid position: one «+» that spans two graphs,
+                // or a mark inside a vertically merged cell (copied into the rows below), is not guessed.
+                for (int k = 0; k < gridRow.Cells.Count; k++)
+                {
+                    GridCell cell = gridRow.Cells[k];
+                    if (cell == titleCell) continue;
+
+                    string value = TextNorm.Clean(cell.Text);
                     if (value.Length == 0) continue;
                     anyMark = true;
 
-                    string heading = cols[c].Display.Length > 0 ? cols[c].Display : "(без заголовка)";
-                    ColumnModel blankColumn = cols[c].Key.Length == 0 ? null : canon.FindColumn(cols[c].Key);
+                    if (cell.Merge != VMergeKind.None)
+                    {
+                        zone.Issues.Add(Severity.Error, "themes-merged-mark",
+                            where + ": знак «" + value + "» в ячейке, объединённой по вертикали; не понятно, к какой теме он относится",
+                            zone.FileName, SourceRef.OfCell(cell));
+                        rowBad = true;
+                        continue;
+                    }
+
+                    List<ColumnModel> under = new List<ColumnModel>();
+                    for (int c = 0; c < cols.Count; c++)
+                    {
+                        if (cell.ColumnStart <= cols[c].GridEnd && cell.ColumnEnd >= cols[c].GridStart) under.Add(cols[c]);
+                    }
+                    if (under.Count != 1 || cell.ColumnStart < under[0].GridStart || cell.ColumnEnd > under[0].GridEnd)
+                    {
+                        zone.Issues.Add(Severity.Error, "themes-merged-mark",
+                            where + ": знак «" + value + "» занимает несколько граф или выходит за пределы графы; не понятно, к какой категории он относится",
+                            zone.FileName, SourceRef.OfCell(cell));
+                        rowBad = true;
+                        continue;
+                    }
+
+                    ColumnModel column = under[0];
+                    string heading = column.Display.Length > 0 ? column.Display : "(без заголовка)";
+                    ColumnModel blankColumn = column.Key.Length == 0 ? null : canon.FindColumn(column.Key);
                     if (blankColumn == null)
                     {
                         zone.Issues.Add(Severity.Error, "themes-unknown-column",
                             where + ": значение «" + value + "» под графой «" + heading +
                             "», которой нет в бланке; не понятно, в какую категорию его переносить",
-                            zone.FileName, SourceRef.OfRow(gridRow));
+                            zone.FileName, SourceRef.OfCell(cell));
                         rowBad = true;
                         continue;
                     }
@@ -487,7 +521,16 @@ namespace Topr.Core
                         zone.Issues.Add(Severity.Error, "themes-unknown-mark",
                             where + ", тема «" + title + "»: в графе «" + heading + "» знак «" + value +
                             "»; переносится только «+». Тема не переносится, пока отметка не понятна",
-                            zone.FileName, SourceRef.OfRow(gridRow));
+                            zone.FileName, SourceRef.OfCell(cell));
+                        rowBad = true;
+                        continue;
+                    }
+
+                    if (theme.CategoryKeys.Contains(blankColumn.Key))
+                    {
+                        zone.Issues.Add(Severity.Error, "themes-duplicate-mark",
+                            where + ": две отметки «+» в графе «" + heading + "»; не понятно, какая из них верная",
+                            zone.FileName, SourceRef.OfCell(cell));
                         rowBad = true;
                         continue;
                     }
