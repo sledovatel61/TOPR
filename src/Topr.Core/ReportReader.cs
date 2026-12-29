@@ -736,6 +736,25 @@ namespace Topr.Core
         }
 
         /// <summary>The section 3.2 themes list, recognised by its first heading («Название темы»).</summary>
+        private static bool CoversNamedColumn(GridCell cell, List<ColumnModel> cols)
+        {
+            for (int c = 0; c < cols.Count; c++)
+            {
+                if (cols[c].Key.Length == 0) continue;
+                if (Intersects(cols[c], cell)) return true;
+            }
+            return false;
+        }
+
+        private static bool HasAnyText(RowShape shape)
+        {
+            for (int i = 0; i < shape.DataCells.Count; i++)
+            {
+                if (TextNorm.Clean(shape.DataCells[i].Text).Length > 0) return true;
+            }
+            return false;
+        }
+
         private static bool IsThemesTableHeader(GridTable grid)
         {
             for (int r = 0; r < Math.Min(2, grid.Rows.Count); r++)
