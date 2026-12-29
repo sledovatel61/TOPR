@@ -43,14 +43,14 @@ namespace Topr.Core
         /// (trailing cells of the same physical row) do not make it a label row: they are read separately as
         /// trailers of the band, never assigned to a graph.
         /// </summary>
-        internal static bool IsSectionBand(GridRow row, int gridColumns)
+        internal static bool IsSectionBand(GridRow row, int namedWidth)
         {
             if (row.Cells.Count == 0) return false;
             GridCell first = row.Cells[0];
-            if (first.ColumnStart != 0 || first.ColumnSpan < gridColumns) return false;
+            if (first.ColumnStart != 0 || first.ColumnEnd + 1 < namedWidth) return false;
             for (int c = 1; c < row.Cells.Count; c++)
             {
-                if (row.Cells[c].ColumnStart < gridColumns) return false;
+                if (row.Cells[c].ColumnStart < namedWidth) return false;
             }
             return true;
         }
@@ -74,6 +74,7 @@ namespace Topr.Core
     {
         public int BodyIndex;
         public int GridColumns;
+        public int NamedWidth;
         public XElement Node;
         public readonly List<GridRow> Rows = new List<GridRow>();
 
@@ -142,14 +143,53 @@ namespace Topr.Core
                 }
 
                 if (table.GridColumns == 0) table.GridColumns = Math.Max(column, 1);
-                row.IsBandRow = GridRow.IsSectionBand(row, table.GridColumns);
 
                 table.Rows.Add(row);
                 rowIndex++;
             }
 
             if (table.Rows.Count == 0) { error = "таблица без строк"; return null; }
+
+            // Section bands are judged against the named width, not the tblGrid: a wider grid (for example one extra
+            // trailing position) must not turn every section band into an unrecognised label row.
+            table.NamedWidth = ComputeNamedWidth(table);
+            for (int r = 0; r < table.Rows.Count; r++)
+            {
+                table.Rows[r].IsBandRow = GridRow.IsSectionBand(table.Rows[r], table.NamedWidth);
+            }
             return table;
+        }
+
+        /// <summary>
+        /// Width of the named graphs: the grid position after the last cell with text in the header rows (the same rows
+        /// that GridShape treats as headings). Falls back to the tblGrid width when no heading is found.
+        /// </summary>
+        private static int ComputeNamedWidth(GridTable table)
+        {
+            int width = 0;
+            int max = Math.Min(2, table.Rows.Count);
+            for (int i = 0; i < max; i++)
+            {
+                GridRow row = table.Rows[i];
+                int right = 0;
+                int textual = 0;
+                for (int c = 0; c < row.Cells.Count; c++)
+                {
+                    if (row.Cells[c].ColumnStart == 0) continue;
+                    right++;
+                    string key = TextNorm.Clean(row.Cells[c].Text);
+                    if (key.Length > 0 && !TextNorm.IsDigits(key)) textual++;
+                }
+                if (right < 3) break;
+                if (textual < Math.Max(2, (right + 1) / 2)) break;
+
+                for (int c = 0; c < row.Cells.Count; c++)
+                {
+                    if (TextNorm.Clean(row.Cells[c].Text).Length == 0) continue;
+                    if (row.Cells[c].ColumnEnd + 1 > width) width = row.Cells[c].ColumnEnd + 1;
+                }
+            }
+            return width > 0 ? width : table.GridColumns;
         }
 
         /// <summary>

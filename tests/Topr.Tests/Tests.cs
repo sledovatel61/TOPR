@@ -93,6 +93,7 @@ namespace Topr.Tests
             Run("26. Итог без подписи и «0» в подписи: сопоставление по блоку, графам и детям; прочее блокирует", TestTotalAliases);
             Run("27. Секционная полоса с хвостовым числом за сеткой: не неузнанная строка, число изолировано с сырым текстом", TestSectionBandTrailer);
             Run("28. Пропавшая строка бланка: сводка называет строку по подписи, структура не скрыта", TestStructureDiagnostics);
+            Run("29. Полоса разделов по ширине именованных граф, а не по tblGrid: хвост 1/3 не назначается графе", TestBandByNamedWidth);
 
             Console.WriteLine();
             Console.WriteLine("Пройдено проверок: " + Check.Passed + ", ошибок: " + Check.Failures.Count);
@@ -1330,6 +1331,62 @@ namespace Topr.Tests
             QuickRunResult badRes = QuickRun.Run(bad);
             Check.False(badRes.Built, "нечисловое значение блокирует и в режиме заполненных");
             Check.Contains(ProblemsText(badRes), "abc", "значение названо в списке");
+        }
+
+        // ---------------------------------------------------------------- 29
+        private static void TestBandByNamedWidth()
+        {
+            string folder = Folder("band-named");
+            string template = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(template);
+
+            List<TableSpec> tables = SyntheticForm.Build();
+            int bandTable = -1;
+            int bandRow = -1;
+            for (int t = 0; t < tables.Count && bandTable < 0; t++)
+            {
+                for (int r = 1; r < tables[t].Rows.Count; r++)
+                {
+                    RowSpec candidate = tables[t].Rows[r];
+                    if (candidate.Cells.Count == 1 && candidate.Cells[0].Span == tables[t].Columns)
+                    {
+                        bandTable = t;
+                        bandRow = r;
+                        break;
+                    }
+                }
+            }
+            Check.True(bandTable >= 0, "в синтетическом бланке есть секционная полоса");
+
+            // The report's tblGrid is one position wider than its named graphs; the band still spans the named width.
+            tables[bandTable].Columns = tables[bandTable].Columns + 1;
+            int dataRow = -1;
+            for (int r = bandRow + 1; r < tables[bandTable].Rows.Count && dataRow < 0; r++)
+            {
+                if (tables[bandTable].Rows[r].Cells.Count > 1) dataRow = r;
+            }
+            Check.True(dataRow >= 0, "после полосы есть строка данных");
+            tables[bandTable].Rows[dataRow].Cells.Add(SyntheticDocx.C("1/3"));
+
+            string report = Path.Combine(folder, "band-named-report.docx");
+            SyntheticDocx.Save(report, "Синтетический бланк", tables, SyntheticForm.Constant("2"));
+
+            ZoneReading reading = ReportReader.Read(report, model, null);
+            Check.Equal(0, reading.UnmatchedRows.Count, "полоса по ширине именованных граф: неузнанных строк нет");
+
+            bool isolated = false;
+            for (int i = 0; i < reading.Orphans.Count; i++)
+            {
+                if (reading.Orphans[i].Raw == "1/3") isolated = true;
+            }
+            Check.True(isolated, "хвостовое 1/3 записано изолированным значением");
+
+            bool assigned = false;
+            for (int i = 0; i < reading.Cells.Count; i++)
+            {
+                if (reading.Cells[i].Raw == "1/3") assigned = true;
+            }
+            Check.False(assigned, "хвостовое 1/3 не назначено ни одной графе");
         }
 
         // ---------------------------------------------------------------- 27
