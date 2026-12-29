@@ -13,7 +13,8 @@ namespace Topr.Core
         Number = 0,
         /// <summary>An explicit "0" written in the cell. Different from empty.</summary>
         Zero = 1,
-        /// <summary>Cell exists but holds nothing.</summary>
+        /// <summary>Cell exists but holds nothing. A recognised numeric position with an empty cell counts as 0 by default
+        /// and is listed in the protocol.</summary>
         Empty = 2,
         /// <summary>The form itself merges this position across rows/columns: not separable.</summary>
         StructuralNa = 3,
@@ -33,7 +34,10 @@ namespace Topr.Core
         /// A numeric cell with text and no digit at all («/», «.», «-», a dash). It is not zero and not a fraction:
         /// it is skipped, keeps its raw text in the protocol, and does not block. The summary is marked incomplete.
         /// </summary>
-        SkippedText = 10
+        SkippedText = 10,
+        /// <summary>Unknown value the operator confirmed for this exact field: neither zero nor a fraction.
+        /// The total stays empty and the summary is incomplete.</summary>
+        Excluded = 11
     }
 
     public sealed class CellReading
@@ -78,6 +82,7 @@ namespace Topr.Core
                 case ValueState.MissingColumn: return "нет колонки";
                 case ValueState.MissingRow: return "нет строки";
                 case ValueState.SkippedText: return "нецифровая отметка (пропущено)";
+                case ValueState.Excluded: return "исключено оператором (не ноль)";
                 default: return "вне шаблона";
             }
         }
@@ -453,6 +458,15 @@ namespace Topr.Core
                 string titleRaw = titleCell == null ? string.Empty : titleCell.Text;
                 string title = TextNorm.Clean(titleRaw);
                 string where = "строка " + (gridRow.Index + 1) + " таблицы тем";
+
+                // The training row of the blank is not a theme: it is skipped together with its marks, and this is reported.
+                if (title == "Например (расследование преступлений в сфере жилищно-коммунального хозяйства)")
+                {
+                    zone.Issues.Add(Severity.Info, "themes-example-skipped",
+                        where + ": учебная строка «" + title + "» не переносится вместе с отметками",
+                        zone.FileName, SourceRef.OfRow(gridRow));
+                    continue;
+                }
 
                 ThemeRowReading theme = new ThemeRowReading();
                 theme.TitleRaw = titleRaw;

@@ -16,13 +16,6 @@ namespace Topr.Core
         public string PeriodLabel = string.Empty;
 
         /// <summary>
-        /// The one explicit choice: build a TEST summary from the filled cells. Empty cells are then NOT zero:
-        /// they are left out, the summary is marked incomplete and a protocol is written next to it.
-        /// Off by default: an empty cell blocks the summary. Unknown or non-numeric values always block.
-        /// </summary>
-        public bool FilledCellsOnly;
-
-        /// <summary>
         /// Fields the operator confirmed as excluded, one field at a time: an isolated number (IsolatedCell.Signature)
         /// or an unknown non-number in a graph (CellReading.FieldKey, via --exclude-field).
         /// Every other isolated number blocks the summary. An excluded field makes the summary incomplete and
@@ -165,7 +158,7 @@ namespace Topr.Core
                           "уберите файл из папки отчётов");
                     continue;
                 }
-                CheckReport(slot, result, request.FilledCellsOnly, request.ExcludedIsolated);
+                CheckReport(slot, result, request.ExcludedIsolated);
             }
 
             // 5. Same content twice, or two different files for one explicit zone: never choose silently.
@@ -257,8 +250,8 @@ namespace Topr.Core
             string outPath = UniqueOutputPath(request.OutputFolder, baseName);
             string protocolPath = null;
 
-            // An incomplete summary always comes with its protocol, whatever the mode.
-            if (request.FilledCellsOnly || summary.Incomplete || CountIgnored(set) > 0)
+            // An incomplete summary, recognised empty cells (taken as 0) and ignored trailers come with a protocol.
+            if (summary.Incomplete || summary.EmptyPositions > 0 || CountIgnored(set) > 0)
             {
                 protocolPath = UniqueProtocolPath(request.OutputFolder, baseName);
                 string protocolError;
@@ -291,14 +284,17 @@ namespace Topr.Core
             }
             if (summary.Incomplete)
             {
-                result.StatusLine += "Свод НЕПОЛНЫЙ: пустые ячейки не считались нулём (позиций с пустыми: " +
-                                     summary.EmptyPositions + "; без значений: " + summary.NoValuePositions +
-                                     "; нецифровые отметки (пропущено): " + summary.SkippedPositions +
-                                     "). Протокол: " + Path.GetFileName(protocolPath ?? string.Empty) + ".";
+                result.StatusLine += "Свод НЕПОЛНЫЙ: позиций без значения — " + summary.NoValuePositions +
+                                     " (ноль не подставлен), нецифровых отметок — " + summary.SkippedPositions +
+                                     ", исключённых полей — " + summary.ExcludedIsolated.Count + ". ";
             }
-            else
+            if (summary.EmptyPositions > 0)
             {
-                result.StatusLine += "Свод сохранён в папку результатов.";
+                result.StatusLine += "Пустые ячейки приняты как 0: " + summary.EmptyPositions + ". ";
+            }
+            if (protocolPath != null)
+            {
+                result.StatusLine += "Протокол: " + Path.GetFileName(protocolPath) + ".";
             }
             return result;
         }
@@ -425,7 +421,7 @@ namespace Topr.Core
 
         // ------------------------------------------------------------------ one report
 
-        private static void CheckReport(ZoneSlot slot, QuickRunResult result, bool filledCellsOnly, HashSet<string> excludedIsolated)
+        private static void CheckReport(ZoneSlot slot, QuickRunResult result, HashSet<string> excludedIsolated)
         {
             ZoneReading reading = slot.Reading;
             if (reading == null || !reading.Readable)
@@ -501,16 +497,16 @@ namespace Topr.Core
                 CellReading cell = reading.Cells[i];
                 // Structural states were already listed item by item above, with their diagnosis.
                 if (!structureOk && IsStructuralState(cell.State)) continue;
-                // Only a whole number, an explicit zero, or a position the form itself merges (n/a) is acceptable.
+                // A whole number, an explicit zero, a position the form itself merges (n/a), a recognised EMPTY cell
+                // (counted as 0 by default, listed in the protocol) or a digit-free mark («/», skipped and listed) is acceptable.
                 // Everything else blocks the summary: no silent partial totals.
-                // A digit-free mark («/») is skipped: it is not zero, not a fraction, and does not block (the summary says so).
                 if (cell.State == ValueState.Number || cell.State == ValueState.Zero || cell.State == ValueState.StructuralNa ||
-                    cell.State == ValueState.SkippedText) continue;
+                    cell.State == ValueState.SkippedText || cell.State == ValueState.Empty) continue;
                 // A non-number confirmed as UNKNOWN for this exact field: it is neither zero nor a fraction. The field
                 // stays empty in the summary, the summary is marked incomplete and the field goes to the protocol.
                 if (cell.State == ValueState.InvalidText && excludedIsolated != null && excludedIsolated.Contains(cell.FieldKey))
                 {
-                    cell.State = ValueState.Empty;
+                    cell.State = ValueState.Excluded;
                     cell.Note = "исключено как неизвестное по явному подтверждению поля (не ноль и не дробь)";
                     IsolatedCell excluded = new IsolatedCell();
                     excluded.FileName = slot.FileName;
@@ -523,19 +519,13 @@ namespace Topr.Core
                     result.ExcludedIsolated.Add(excluded);
                     continue;
                 }
-                // An empty cell is not zero. In the filled-cells mode it is left out (and marked in the summary);
-                // in the strict mode it blocks like any other gap.
-                if (cell.State == ValueState.Empty && filledCellsOnly) continue;
-
                 if (shown < MaxCellProblemsPerFile)
                 {
                     string where = "ячейка «" + cell.RowDisplay + "» / «" + cell.ColumnDisplay + "»";
                     string what = CellReading.StateToText(cell.State);
                     if (!string.IsNullOrEmpty(cell.Raw)) what += " («" + cell.Raw + "»)";
                     Block(result, slot.FileName, where + ": " + what,
-                          cell.State == ValueState.Empty
-                              ? "впишите целое число (0, если значения нет) или отметьте «Свести по заполненным ячейкам»"
-                              : cell.State == ValueState.InvalidText
+                          cell.State == ValueState.InvalidText
                                   ? "исправьте на целое число; если значение неизвестно и не должно учитываться, " +
                                     "исключите именно это поле: --exclude-field \"" + cell.FieldKey + "\" (свод станет НЕПОЛНЫМ)"
                                   : "исправьте на целое неотрицательное число (0 или больше)", cell.Source);

@@ -61,10 +61,15 @@ namespace Topr.Core
         public int Na;
         public int Isolated;
         public int Skipped;
+        public int Excluded;
 
+        /// <summary>
+        /// The position has a total: a number in some zone, or recognised empty cells (they count as 0 by default).
+        /// With no number and no empty cell, or with an isolated or excluded value, the total stays empty.
+        /// </summary>
         public bool HasSum
         {
-            get { return Included > 0; }
+            get { return Included > 0 || (Empties > 0 && Isolated == 0 && Excluded == 0); }
         }
 
         public string RowPath
@@ -137,12 +142,12 @@ namespace Topr.Core
         public readonly List<IsolatedCell> ExcludedIsolated = new List<IsolatedCell>();
 
         /// <summary>
-        /// True when some summable position has no value, or a value is missing in some zone. Such a summary
-        /// is marked incomplete everywhere and must come with a protocol. Empty cells are never counted as zero.
+        /// True when some summable position has no total, a mark was skipped, or a field was excluded.
+        /// Empty recognised cells count as 0 and do not make the summary incomplete.
         /// </summary>
         public bool Incomplete
         {
-            get { return EmptyPositions > 0 || NoValuePositions > 0 || SkippedPositions > 0 || ExcludedIsolated.Count > 0; }
+            get { return NoValuePositions > 0 || SkippedPositions > 0 || ExcludedIsolated.Count > 0; }
         }
 
         public const bool AdditivityApproved = false;
@@ -152,7 +157,7 @@ namespace Topr.Core
             get
             {
                 string head = Incomplete
-                    ? "ТЕСТОВЫЙ СВОД (пилот, НЕПОЛНЫЙ): пустые ячейки и исключённые изолированные поля не считались; протокол — отдельный файл."
+                    ? "ТЕСТОВЫЙ СВОД (пилот, НЕПОЛНЫЙ): есть позиции без значения или исключённые поля; протокол — отдельный файл."
                     : "ТЕСТОВЫЙ СВОД (пилот): карта аддитивности не утверждена, официальным отчётом не является.";
                 return head +
                        " Период: " + (Period.Length == 0 ? "не указан" : Period) +
@@ -307,6 +312,9 @@ namespace Topr.Core
                         case ValueState.SkippedText:
                             field.Skipped++;
                             break;
+                        case ValueState.Excluded:
+                            field.Excluded++;
+                            break;
                         default:
                             field.Isolated++;
                             break;
@@ -316,28 +324,32 @@ namespace Topr.Core
             }
 
             int isolatedOnly = 0;
-            int emptyOnly = 0;
+            int zeroFromEmpty = 0;
             for (int f = 0; f < summary.Fields.Count; f++)
             {
                 FieldAggregate field = summary.Fields[f];
                 if (field.StructuralNa) continue;
                 if (field.Empties > 0) summary.EmptyPositions += field.PositionCount;
                 if (field.Skipped > 0) summary.SkippedPositions += field.PositionCount;
-                if (field.Included == 0)
+                if (!field.HasSum)
                 {
+                    // No number and no empty cell: the total stays empty. Nothing is invented as zero.
                     summary.NoValuePositions += field.PositionCount;
                     if (field.Isolated > 0) isolatedOnly++;
-                    else if (field.Empties > 0) emptyOnly++;
+                }
+                else if (field.Included == 0)
+                {
+                    zeroFromEmpty++;
                 }
             }
 
             if (summary.Incomplete)
             {
                 summary.Issues.Add(Severity.Warning, "summary-incomplete",
-                    "свод НЕПОЛНЫЙ: позиций с пустыми ячейками в зонах — " + summary.EmptyPositions +
-                    "; позиций без значения ни в одной зоне (итог пуст) — " + summary.NoValuePositions +
-                    "; позиций с нецифровой отметкой (пропущено, не ноль) — " + summary.SkippedPositions +
-                    ". Пустые ячейки и отметки не считаны нулём. Подробности — в протоколе.", string.Empty);
+                    "свод НЕПОЛНЫЙ: позиций без значения (нет ни числа, ни пустой ячейки; ноль не подставлен) — " +
+                    summary.NoValuePositions + "; позиций с нецифровой отметкой (пропущено, не ноль) — " +
+                    summary.SkippedPositions + "; исключённых полей — " + summary.ExcludedIsolated.Count +
+                    ". Подробности — в протоколе.", string.Empty);
             }
 
             if (isolatedOnly > 0)
@@ -347,11 +359,12 @@ namespace Topr.Core
                     "отсутствующие строки/колонки или другие объединения). Они НЕ суммируются и НЕ заменены нулём: " +
                     "их нужно разобрать в источниках цифр.", string.Empty);
             }
-            if (emptyOnly > 0)
+
+            if (zeroFromEmpty > 0)
             {
-                summary.Issues.Add(Severity.Info, "empty-values",
-                    "у " + emptyOnly + " позиций(и) нет данных ни в одной принятой зоне: они остались пустыми " +
-                    "и не заменены нулём.", string.Empty);
+                summary.Issues.Add(Severity.Info, "empty-as-zero",
+                    "у " + zeroFromEmpty + " позиций(и) все принятые зоны оставили ячейку пустой: в своде 0 " +
+                    "(пустая ячейка принята как 0; перечислена в протоколе как EMPTY).", string.Empty);
             }
 
             summary.Issues.Add(Severity.Warning, "test-summary",

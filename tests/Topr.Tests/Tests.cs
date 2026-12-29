@@ -89,7 +89,7 @@ namespace Topr.Tests
             Run("22. Старый .doc: исходный файл не меняется, без Word — понятная ошибка", TestLegacyDocNoChange);
             Run("23. Текст ячейки: runs склеиваются без пробела, реальные разделители сохраняются", TestCellText);
             Run("24. Лишнее число в подписи и строка-итог: диагноз без подстановки", TestLabelDiagnostics);
-            Run("25. Свод по заполненным ячейкам: пустые не нули, НЕПОЛНЫЙ, протокол; неизвестное блокирует", TestFilledCellsOnly);
+            Run("25. Пустые распознанные ячейки = 0 по умолчанию; протокол EMPTY; неизвестное блокирует", TestEmptyCellsAreZero);
             Run("26. Итог без подписи и «0» в подписи: сопоставление по блоку, графам и детям; прочее блокирует", TestTotalAliases);
             Run("27. Секционная полоса с хвостовым числом за сеткой: не неузнанная строка, число изолировано с сырым текстом", TestSectionBandTrailer);
             Run("28. Пропавшая строка бланка: сводка называет строку по подписи, структура не скрыта", TestStructureDiagnostics);
@@ -108,6 +108,7 @@ namespace Topr.Tests
             Run("41. Раздел 3.2: отсутствующая графа не угадывается; безымянная графа с «+» блокирует", TestThemesMissingColumn);
             Run("42. Раздел 3.2: экспорт шести строк тем, шесть таблиц, перенос строк", TestThemesExportRows);
             Run("43. Раздел 3.2: объединённый «+» (по горизонтали и по вертикали) блокируется и не дублируется", TestThemesMergedMark);
+            Run("44. Раздел 3.2: учебная строка «Например» не переносится вместе с «+»", TestThemesExampleRowSkipped);
 
             Console.WriteLine();
             Console.WriteLine("Пройдено проверок: " + Check.Passed + ", ошибок: " + Check.Failures.Count);
@@ -1230,6 +1231,28 @@ namespace Topr.Tests
             Check.Equal(1, marks, "у ТЕМА Б ровно одна категория");
         }
 
+        // ---------------------------------------------------------------- 44
+        private static void TestThemesExampleRowSkipped()
+        {
+            string folder = Folder("themes-example");
+            string templatePath = MakeTemplate(folder);
+            TemplateModel model = TemplateExtractor.Extract(templatePath);
+
+            // The training row of the blank is not a theme: it is not carried, its «+» give no error, a normal row is carried.
+            string example = "Например (расследование преступлений в сфере жилищно-коммунального хозяйства)";
+            string[] headers = { "НАЗВАНИЕ ТЕМЫ", "ИНФОРМ. ПИСЬМО", "ОБЗОР", "МЕТОД. РЕКОМЕНДАЦИИ" };
+            string[][] rows = {
+                new string[] { example, "+", "+", "" },
+                new string[] { "ТЕМА 1", "+", "", "" }
+            };
+            string report = MakeReportWithThemes(folder, "example.docx", headers, rows);
+            ZoneReading reading = ReportReader.Read(report, model, null);
+            Check.False(ThemeCarried(reading, example), "учебная строка не переносится");
+            Check.False(AnyError(reading), "«+» учебной строки не дают ошибки");
+            Check.True(ThemeCarried(reading, "ТЕМА 1"), "обычная тема переносится");
+            Check.True(ThemeIssueFound(reading, Severity.Info, "themes-example-skipped", "Например"), "пропуск назван в сообщении");
+        }
+
         private static bool ErrorHasSource(ZoneReading reading, string code)
         {
             for (int i = 0; i < reading.Issues.Count; i++)
@@ -1556,53 +1579,45 @@ namespace Topr.Tests
         }
 
         // ---------------------------------------------------------------- 25
-        private static void TestFilledCellsOnly()
+        private static void TestEmptyCellsAreZero()
         {
-            string templateDir = Folder("filled-tpl");
+            string templateDir = Folder("empty-tpl");
             string template = MakeTemplate(templateDir);
-            string outDir = Path.Combine(_root, "filled-out");
+            string outDir = Path.Combine(_root, "empty-out");
 
-            // Two reports, each with some empty cells (the first value of every table) and otherwise «2» / «5».
-            string inDir = Folder("filled-in");
+            // Two reports, each with empty cells (the first value of every table) and otherwise «2» / «5».
+            string inDir = Folder("empty-in");
             MakeReport(inDir, "Зона 1.docx", (t, r, o) => o == 0 ? "" : "2");
             MakeReport(inDir, "Зона 2.docx", (t, r, o) => o == 0 ? "" : "5");
 
-            // 1. Strict mode (default): an empty cell blocks, nothing is written.
-            QuickRunRequest strict = new QuickRunRequest();
-            strict.TemplatePath = template; strict.InputFolder = inDir; strict.OutputFolder = outDir; strict.PeriodLabel = "p";
-            QuickRunResult strictRes = QuickRun.Run(strict);
-            Check.False(strictRes.Built, "пустые ячейки блокируют свод по умолчанию");
-            Check.Equal(string.Empty, strictRes.ProtocolPath, "в строгом режиме протокола нет");
-
-            // 2. Filled-cells mode: a NEW summary, marked incomplete, with a protocol next to it.
-            QuickRunRequest filled = new QuickRunRequest();
-            filled.TemplatePath = template; filled.InputFolder = inDir; filled.OutputFolder = outDir; filled.PeriodLabel = "p";
-            filled.FilledCellsOnly = true;
-            QuickRunResult res = QuickRun.Run(filled);
-            Check.True(res.Built, "свод по заполненным собран: " + ProblemsText(res));
+            // 1. By default a recognised empty cell is 0: the summary is built and complete; the protocol lists each empty cell.
+            QuickRunRequest request = new QuickRunRequest();
+            request.TemplatePath = template; request.InputFolder = inDir; request.OutputFolder = outDir; request.PeriodLabel = "p";
+            QuickRunResult res = QuickRun.Run(request);
+            Check.True(res.Built, "пустые распознанные ячейки не блокируют свод: " + ProblemsText(res));
             Check.True(File.Exists(res.OutputPath), "свод записан");
-            Check.True(File.Exists(res.ProtocolPath), "протокол записан рядом");
-            Check.Contains(res.StatusLine, "НЕПОЛНЫЙ", "статус говорит о неполном своде");
-            Check.Contains(res.StatusLine, "не считались нулём", "статус говорит, что пустые не нули");
+            Check.True(res.ProtocolPath.Length > 0 && File.Exists(res.ProtocolPath), "протокол записан рядом");
+            Check.False(res.StatusLine.Contains("НЕПОЛНЫЙ"), "пустые = 0: свод не помечен неполным");
+            Check.Contains(res.StatusLine, "Пустые ячейки приняты как 0", "статус называет пустые ячейки");
+            string protocol = File.ReadAllText(res.ProtocolPath, Encoding.UTF8);
+            Check.Contains(protocol, "EMPTY;", "каждая пустая ячейка перечислена в протоколе");
 
-            // 3. Nothing filled at all: the total is empty, the summary is still incomplete, not an error.
-            string emptyIn = Folder("filled-empty");
+            // 2. Nothing filled at all: every position is 0, the summary is still built and complete, not an error.
+            string emptyIn = Folder("empty-all");
             MakeReport(emptyIn, "Зона 1.docx", (t, r, o) => "");
             QuickRunRequest empty = new QuickRunRequest();
             empty.TemplatePath = template; empty.InputFolder = emptyIn; empty.OutputFolder = outDir; empty.PeriodLabel = "p";
-            empty.FilledCellsOnly = true;
             QuickRunResult emptyRes = QuickRun.Run(empty);
-            Check.True(emptyRes.Built, "без единого значения свод помечается неполным, а не падает: " + ProblemsText(emptyRes));
-            Check.Contains(emptyRes.StatusLine, "НЕПОЛНЫЙ", "без значений — неполный");
+            Check.True(emptyRes.Built, "без единого значения свод собирается (пусто = 0): " + ProblemsText(emptyRes));
+            Check.False(emptyRes.StatusLine.Contains("НЕПОЛНЫЙ"), "без значений всё равно полный свод: пусто = 0");
 
-            // 4. A mistyped number (digits present) still blocks in the filled-cells mode: nothing is guessed.
-            string badIn = Folder("filled-bad");
+            // 3. A mistyped number (digits present) still blocks: nothing is guessed.
+            string badIn = Folder("empty-bad");
             MakeReport(badIn, "Зона 1.docx", (t, r, o) => o == 0 ? "" : "7/");
             QuickRunRequest bad = new QuickRunRequest();
             bad.TemplatePath = template; bad.InputFolder = badIn; bad.OutputFolder = outDir; bad.PeriodLabel = "p";
-            bad.FilledCellsOnly = true;
             QuickRunResult badRes = QuickRun.Run(bad);
-            Check.False(badRes.Built, "нечисловое значение блокирует и в режиме заполненных");
+            Check.False(badRes.Built, "нечисловое значение с цифрами блокирует");
             Check.Contains(ProblemsText(badRes), "7/", "значение названо в списке");
         }
 
@@ -1841,17 +1856,16 @@ namespace Topr.Tests
             };
             SyntheticDocx.Save(Path.Combine(inDir, "Зона 1.docx"), "Синтетический бланк", SyntheticForm.Build(), values);
 
-            for (int mode = 0; mode < 2; mode++)
+            for (int mode = 0; mode < 1; mode++)
             {
                 QuickRunRequest request = new QuickRunRequest();
                 request.TemplatePath = template;
                 request.InputFolder = inDir;
                 request.OutputFolder = Folder("skip-both-out" + mode.ToString());
                 request.PeriodLabel = "p";
-                request.FilledCellsOnly = mode == 1;
                 QuickRunResult result = QuickRun.Run(request);
 
-                string label = request.FilledCellsOnly ? "по заполненным" : "строгий";
+                string label = "по умолчанию";
                 Check.True(result.Built, "«abc» и «/» не блокируют (" + label + "): " + ProblemsText(result));
                 Check.False(ProblemsText(result).Contains("не число"), "«abc» и «/» не названы неизвестными (" + label + ")");
                 Check.True(result.ProtocolPath.Length > 0 && File.Exists(result.ProtocolPath), "протокол записан (" + label + ")");
@@ -1932,7 +1946,6 @@ namespace Topr.Tests
             request.InputFolder = input;
             request.OutputFolder = output;
             request.PeriodLabel = "p";
-            request.FilledCellsOnly = true;
             return QuickRun.Run(request);
         }
 

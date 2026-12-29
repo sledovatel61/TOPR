@@ -149,7 +149,7 @@ namespace Topr.App
 
         private static bool ReadingIssue(ValueState state)
         {
-            return state == ValueState.Empty || state == ValueState.InvalidText ||
+            return state == ValueState.InvalidText ||
                    state == ValueState.MergeMismatch || state == ValueState.MissingRow ||
                    state == ValueState.Unmapped || state == ValueState.SkippedText;
         }

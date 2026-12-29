@@ -89,6 +89,22 @@ namespace Topr.Core
                     }
                 }
 
+                // Every recognised empty cell is listed: it counts as 0 in the sum, and it is not an explicit «0» from the report.
+                for (int i = 0; i < summary.Fields.Count; i++)
+                {
+                    FieldAggregate f = summary.Fields[i];
+                    if (f.StructuralNa) continue;
+                    for (int v = 0; v < f.Values.Count; v++)
+                    {
+                        ZoneValue value = f.Values[v];
+                        if (value.State != ValueState.Empty) continue;
+                        sb.AppendLine(Row("EMPTY", summary.Period, value.Zone, value.Version, f.TableKey, f.Block,
+                                          f.RowDisplay, f.ColumnDisplay, "пусто: принято как 0", "",
+                                          "", "", "", "", "", "", "", value.File, value.ShaShort,
+                                          "пустая ячейка в сумме 0; явного нуля в отчёте нет"));
+                    }
+                }
+
                 for (int t = 0; t < summary.Themes.Count; t++)
                 {
                     ThemeEntry theme = summary.Themes[t];

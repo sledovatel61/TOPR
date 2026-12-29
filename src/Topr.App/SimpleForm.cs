@@ -28,7 +28,6 @@ namespace Topr.App
         private readonly Button _btnOpenFolder;
         private readonly Button _btnRun;
         private readonly Button _btnOpenSummary;
-        private readonly CheckBox _chkFilled;
         private readonly ListView _list;
 
         private string _inputFolder = string.Empty;
@@ -109,13 +108,6 @@ namespace Topr.App
             _btnOpenSummary.FlatStyle = FlatStyle.System;
             _btnOpenSummary.Visible = false;
 
-            // The one explicit choice of the simple screen: a test summary from the filled cells only.
-            // Off by default: an empty cell blocks the summary until someone decides.
-            _chkFilled = new CheckBox();
-            _chkFilled.SetBounds(30, 530, 740, 22);
-            _chkFilled.Text = "Свести по заполненным ячейкам: пустые не считаются нулём; свод НЕПОЛНЫЙ, рядом протокол";
-            _chkFilled.Font = new Font("Segoe UI", 8.5F, FontStyle.Regular);
-            _chkFilled.Checked = false;
 
             _list = new ListView();
             _list.SetBounds(30, 426, 740, 100);
@@ -145,7 +137,6 @@ namespace Topr.App
             Controls.Add(_btnRun);
             Controls.Add(_lblStatus);
             Controls.Add(_btnOpenSummary);
-            Controls.Add(_chkFilled);
             Controls.Add(_list);
             Controls.Add(_lblTemplate);
             Controls.Add(_linkTemplate);
@@ -311,7 +302,6 @@ namespace Topr.App
                 request.InputFolder = _inputFolder;
                 request.OutputFolder = _outputFolder;
                 request.PeriodLabel = CurrentPeriod();
-                request.FilledCellsOnly = _chkFilled.Checked;
                 for (int x = 0; x < _excludeIsolated.Count; x++) request.ExcludedIsolated.Add(_excludeIsolated[x]);
 
                 QuickRunResult result = QuickRun.Run(request);
