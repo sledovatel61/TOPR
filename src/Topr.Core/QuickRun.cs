@@ -329,37 +329,30 @@ namespace Topr.Core
             return Path.GetFileNameWithoutExtension(fileName ?? string.Empty);
         }
 
-        /// <summary>Half-year label such as «II полугодие 2026».</summary>
+        /// <summary>The half-year of the date: «I полугодие» (January–June) or «II полугодие» (July–December). No year.</summary>
         public static string HalfYearLabel(DateTime date)
         {
-            string half = date.Month <= 6 ? "I" : "II";
-            return half + " полугодие " + date.Year.ToString(CultureInfo.InvariantCulture);
-        }
-
-        /// <summary>The half-year before the one that contains the date: «I полугодие 2026» for 29 Dec 2026.</summary>
-        public static string PreviousHalfYearLabel(DateTime date)
-        {
-            DateTime firstOfHalf = date.Month <= 6 ? new DateTime(date.Year, 1, 1) : new DateTime(date.Year, 7, 1);
-            return HalfYearLabel(firstOfHalf.AddDays(-1));
-        }
-
-        /// <summary>Whole-year label such as «2026 год».</summary>
-        public static string YearLabel(DateTime date)
-        {
-            return date.Year.ToString(CultureInfo.InvariantCulture) + " год";
+            return date.Month <= 6 ? "I полугодие" : "II полугодие";
         }
 
         /// <summary>
-        /// Presets offered on the simple screen, in order: current half-year (default), previous half-year,
-        /// current year, previous year. Any other text can still be typed in.
+        /// The half-year a text names: «II полугодие 2026» gives «II полугодие»; null when no half-year is named.
+        /// A year in old settings or on the command line is not part of the period and is ignored.
         /// </summary>
-        public static List<string> PeriodPresets(DateTime today)
+        public static string HalfYearFromText(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return null;
+            Match match = Regex.Match(text.Trim(), @"^(II|I)\s+полугодие", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (!match.Success) return null;
+            return string.Equals(match.Groups[1].Value, "II", StringComparison.OrdinalIgnoreCase) ? "II полугодие" : "I полугодие";
+        }
+
+        /// <summary>The two choices of the simple screen: the two half-years. Years are not offered.</summary>
+        public static List<string> PeriodPresets()
         {
             List<string> presets = new List<string>();
-            presets.Add(HalfYearLabel(today));
-            presets.Add(PreviousHalfYearLabel(today));
-            presets.Add(YearLabel(today));
-            presets.Add(YearLabel(today.AddYears(-1)));
+            presets.Add("I полугодие");
+            presets.Add("II полугодие");
             return presets;
         }
 

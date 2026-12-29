@@ -65,9 +65,9 @@ namespace Topr.App
             _cmbPeriod = new ComboBox();
             _cmbPeriod.SetBounds(125, 106, 300, 30);
             _cmbPeriod.Font = new Font("Segoe UI", 11F);
-            _cmbPeriod.DropDownStyle = ComboBoxStyle.DropDown;
+            _cmbPeriod.DropDownStyle = ComboBoxStyle.DropDownList;
             DateTime now = DateTime.Now;
-            foreach (string preset in QuickRun.PeriodPresets(now)) _cmbPeriod.Items.Add(preset);
+            foreach (string preset in QuickRun.PeriodPresets()) _cmbPeriod.Items.Add(preset);
             _cmbPeriod.Text = QuickRun.HalfYearLabel(now);
 
             Label lblFolderCaption = MakeLabel("Папка отчётов:", 30, 152, 140, 22, 9F, FontStyle.Regular);
@@ -144,7 +144,8 @@ namespace Topr.App
             Controls.Add(_linkDetailed);
 
             // Command line only pre-fills the fields. --input and --output apply to this session and are not saved.
-            if (!string.IsNullOrEmpty(args.Period)) _cmbPeriod.Text = args.Period.Trim();
+            string halfFromArgs = QuickRun.HalfYearFromText(args.Period);
+            if (halfFromArgs != null) _cmbPeriod.Text = halfFromArgs;
             if (!string.IsNullOrEmpty(args.Input))
             {
                 _inputFolder = FullOrSelf(args.Input);

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Topr.Core
 {
@@ -13,6 +14,9 @@ namespace Topr.Core
     public sealed class PeriodFolderStore
     {
         private const string KeyPrefix = "Folder.";
+
+        // Keys written before the years were dropped: «Folder.II полугодие 2026».
+        private static readonly Regex LegacyYearKey = new Regex(@"^Folder\.((?:II|I) полугодие) \d{4}$", RegexOptions.CultureInvariant);
         private readonly string _path;
         private readonly Dictionary<string, string> _folders = new Dictionary<string, string>(StringComparer.Ordinal);
 
@@ -67,7 +71,30 @@ namespace Topr.Core
             if (string.IsNullOrEmpty(period)) return null;
             string clean = period.Replace('\r', ' ').Replace('\n', ' ').Trim();
             if (clean.Length == 0) return null;
-            return KeyPrefix + clean;
+            return KeyPrefix + (QuickRun.HalfYearFromText(clean) ?? clean);
+        }
+
+        /// <summary>
+        /// A folder remembered under a key with a year becomes the folder of its half-year. The newest year wins among
+        /// several legacy keys; a key written without a year is kept as it is.
+        /// </summary>
+        private void MigrateYearKeys()
+        {
+            HashSet<string> current = new HashSet<string>(StringComparer.Ordinal);
+            List<string> legacy = new List<string>();
+            foreach (string key in _folders.Keys)
+            {
+                if (LegacyYearKey.IsMatch(key)) legacy.Add(key);
+                else current.Add(key);
+            }
+            legacy.Sort(StringComparer.Ordinal);
+            for (int i = 0; i < legacy.Count; i++)
+            {
+                string key = legacy[i];
+                string halfKey = KeyPrefix + LegacyYearKey.Match(key).Groups[1].Value;
+                if (!current.Contains(halfKey)) _folders[halfKey] = _folders[key];
+                _folders.Remove(key);
+            }
         }
 
         private void Load()
@@ -87,6 +114,7 @@ namespace Topr.Core
                     if (folder.Length == 0) continue;
                     _folders[key] = folder;
                 }
+                MigrateYearKeys();
             }
             catch (Exception)
             {

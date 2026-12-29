@@ -524,10 +524,9 @@ namespace Topr.Tests
             Check.Equal("t.docx", qa.Template, "--template в кавычках");
             Check.Equal(1, qa.Unknown.Count, "неизвестный ключ отмечен");
 
-            // Default period: current half-year (the previous one is a preset too; see test 19).
+            // Default period: current half-year, without a year (two half-years only; see test 19).
             DateTime today = new DateTime(2026, 12, 29);
-            Check.Equal("II полугодие 2026", QuickRun.HalfYearLabel(today), "текущее полугодие");
-            Check.Equal("I полугодие 2026", QuickRun.PreviousHalfYearLabel(today), "предыдущее полугодие");
+            Check.Equal("II полугодие", QuickRun.HalfYearLabel(today), "текущее полугодие");
 
             // Zone numbers from file names, normalised.
             Check.Equal(1, QuickRun.ZoneNumberFromFileName("Зона 1.docx"), "Зона 1");
@@ -535,7 +534,7 @@ namespace Topr.Tests
             Check.Equal(-1, QuickRun.ZoneNumberFromFileName("отчёт март.docx"), "без номера зоны");
 
             // A period name must be a safe folder name.
-            Check.Equal("II полугодие 2026", QuickRun.SafeFileName("II полугодие 2026"), "период без изменений");
+            Check.Equal("II полугодие", QuickRun.SafeFileName("II полугодие"), "период без изменений");
             Check.Equal("a b", QuickRun.SafeFileName("a:b"), "запрещённый символ заменён");
 
             string templateDir = Folder("quick-tpl");
@@ -551,7 +550,7 @@ namespace Topr.Tests
             req.TemplatePath = template;
             req.InputFolder = okIn;
             req.OutputFolder = okOut;
-            req.PeriodLabel = "II полугодие 2026";
+            req.PeriodLabel = "II полугодие";
 
             QuickRunResult first = QuickRun.Run(req);
             Check.True(first.Built, "свод собран: " + ProblemsText(first));
@@ -634,52 +633,65 @@ namespace Topr.Tests
 
         private static void TestPeriodsAndFolders()
         {
-            // Half-years and years, no quarters.
+            // Two half-years only, named without a year.
             DateTime today = new DateTime(2026, 12, 29);
-            Check.Equal("II полугодие 2026", QuickRun.HalfYearLabel(today), "текущее полугодие");
-            Check.Equal("I полугодие 2026", QuickRun.PreviousHalfYearLabel(today), "предыдущее полугодие");
-            Check.Equal("II полугодие 2025", QuickRun.PreviousHalfYearLabel(new DateTime(2026, 3, 1)), "предыдущее из I полугодия");
-            Check.Equal("I полугодие 2026", QuickRun.PreviousHalfYearLabel(new DateTime(2026, 7, 1)), "предыдущее из II полугодия");
-            Check.Equal("I полугодие 2026", QuickRun.HalfYearLabel(new DateTime(2026, 6, 30)), "30 июня — I полугодие");
-            Check.Equal("II полугодие 2026", QuickRun.HalfYearLabel(new DateTime(2026, 7, 1)), "1 июля — II полугодие");
-            Check.Equal("2026 год", QuickRun.YearLabel(today), "год");
+            Check.Equal("II полугодие", QuickRun.HalfYearLabel(today), "текущее полугодие — без года");
+            Check.Equal("I полугодие", QuickRun.HalfYearLabel(new DateTime(2026, 6, 30)), "30 июня — I полугодие");
+            Check.Equal("II полугодие", QuickRun.HalfYearLabel(new DateTime(2026, 7, 1)), "1 июля — II полугодие");
 
-            // Presets: current half (default), previous half, this year, last year.
-            List<string> presets = QuickRun.PeriodPresets(today);
-            Check.Equal(4, presets.Count, "четыре предустановки");
-            Check.Equal("II полугодие 2026", presets[0], "по умолчанию — текущее полугодие");
-            Check.Equal("I полугодие 2026", presets[1], "предыдущее полугодие");
-            Check.Equal("2026 год", presets[2], "текущий год");
-            Check.Equal("2025 год", presets[3], "прошлый год");
+            List<string> presets = QuickRun.PeriodPresets();
+            Check.Equal(2, presets.Count, "ровно два периода, списка годов нет");
+            Check.Equal("I полугодие", presets[0], "первый — I полугодие");
+            Check.Equal("II полугодие", presets[1], "второй — II полугодие");
 
-            // The folder per period is remembered between launches; a cancelled pick (empty) changes nothing.
+            // A year in an old text or on the command line does not make another period.
+            Check.Equal("II полугодие", QuickRun.HalfYearFromText("II полугодие 2026"), "год из текста отбрасывается");
+            Check.Equal("I полугодие", QuickRun.HalfYearFromText(" i полугодие 2031 "), "регистр и пробелы");
+            Check.True(QuickRun.HalfYearFromText("2026 год") == null, "год без полугодия — не период");
+            Check.True(QuickRun.HalfYearFromText(string.Empty) == null, "пусто — не период");
+
+            // The folder per half-year is remembered between launches; a cancelled pick (empty) changes nothing.
             string file = Path.Combine(Folder("period-folders"), "folders.ini");
             PeriodFolderStore first = new PeriodFolderStore(file);
-            Check.True(first.Get("II полугодие 2026") == null, "сначала папки не запомнены");
-            Check.True(first.Set("II полугодие 2026", @"D:\Отчёты\II 2026"), "папка запомнена");
-            Check.False(first.Set("I полугодие 2026", string.Empty), "отмена (пустая папка) ничего не записывает");
+            Check.True(first.Get("II полугодие") == null, "сначала папки не запомнены");
+            Check.True(first.Set("II полугодие", @"D:\Отчёты\II"), "папка запомнена");
+            Check.False(first.Set("I полугодие", string.Empty), "отмена (пустая папка) ничего не записывает");
 
             PeriodFolderStore second = new PeriodFolderStore(file);   // «перезапуск программы»
-            Check.Equal(@"D:\Отчёты\II 2026", second.Get("II полугодие 2026"), "папка сохранена между запусками");
-            Check.True(second.Get("I полугодие 2026") == null, "другой период не затронут");
+            Check.Equal(@"D:\Отчёты\II", second.Get("II полугодие"), "папка сохранена между запусками");
+            Check.True(second.Get("I полугодие") == null, "другой период не затронут");
 
-            Check.True(second.Set("I полугодие 2026", @"E:\a=b"), "путь со знаком = сохраняется");
+            Check.True(second.Set("I полугодие", @"E:\a=b"), "путь со знаком = сохраняется");
             PeriodFolderStore third = new PeriodFolderStore(file);
-            Check.Equal(@"E:\a=b", third.Get("I полугодие 2026"), "знак = в пути не ломает запись");
-            Check.Equal(@"D:\Отчёты\II 2026", third.Get("II полугодие 2026"), "первый период на месте");
+            Check.Equal(@"E:\a=b", third.Get("I полугодие"), "знак = в пути не ломает запись");
+            Check.Equal(@"D:\Отчёты\II", third.Get("II полугодие"), "первый период на месте");
 
-            Check.True(third.Remove("II полугодие 2026"), "сброс к папке по умолчанию");
+            Check.True(third.Remove("II полугодие"), "сброс к папке по умолчанию");
             PeriodFolderStore fourth = new PeriodFolderStore(file);
-            Check.True(fourth.Get("II полугодие 2026") == null, "после сброса — папка по умолчанию");
-            Check.Equal(@"E:\a=b", fourth.Get("I полугодие 2026"), "остальные периоды сохранены");
+            Check.True(fourth.Get("II полугодие") == null, "после сброса — папка по умолчанию");
+            Check.Equal(@"E:\a=b", fourth.Get("I полугодие"), "остальные периоды сохранены");
 
-            // Default folder: %LOCALAPPDATA%\TOPR\Отчёты\<период>.
-            string def = QuickRun.DefaultInputFolder("II полугодие 2026");
-            Check.Contains(def, Path.Combine("TOPR", "Отчёты"), "папка по умолчанию в TOPR\\Отчёты");
-            Check.Contains(def, "II полугодие 2026", "папка по умолчанию названа по периоду");
+            // Default folders: separate per half-year, named without a year.
+            string defI = QuickRun.DefaultInputFolder("I полугодие");
+            string defII = QuickRun.DefaultInputFolder("II полугодие");
+            Check.Contains(defI, Path.Combine("TOPR", "Отчёты"), "папка по умолчанию в TOPR\\Отчёты");
+            Check.True(defI != defII, "у двух периодов разные папки по умолчанию");
+            Check.True(defII.EndsWith("II полугодие", StringComparison.Ordinal), "папка названа по периоду без года");
+            Check.False(defII.Contains("2026"), "в пути к папке нет года");
+
+            // Settings written with a year in the key are read as the half-year: the newest year wins, a key without a year is kept.
+            string legacyFile = Path.Combine(Folder("period-legacy"), "folders.ini");
+            File.WriteAllText(legacyFile,
+                "Folder.II полугодие 2025=D:\\old2025" + Environment.NewLine +
+                "Folder.II полугодие 2026=D:\\old2026" + Environment.NewLine +
+                "Folder.I полугодие 2026=E:\\oldI" + Environment.NewLine +
+                "Folder.I полугодие=E:\\current" + Environment.NewLine, new UTF8Encoding(false));
+            PeriodFolderStore legacy = new PeriodFolderStore(legacyFile);
+            Check.Equal("D:\\old2026", legacy.Get("II полугодие"), "старый ключ с годом читается как полугодие; новее побеждает");
+            Check.Equal("E:\\current", legacy.Get("I полугодие"), "ключ без года важнее старого с годом");
+            Check.Equal("E:\\current", legacy.Get("I полугодие 2026"), "период с годом в тексте находит ту же папку");
         }
 
-        private static void TestPairFormat()
         {
             long v;
             bool pair;
